@@ -1,0 +1,567 @@
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::api::delete_row_or_not_found;
+use crate::auth::AuthUser;
+use crate::db::models::DocumentRecord;
+use crate::error::{AppError, AppResult};
+use crate::services::ingestion::{
+    commit_document, ingest_file_bytes, reparse_all_staged, reparse_document,
+    CommitDocumentRequest, CommitResult, ReparseRequest,
+};
+use crate::watcher::scan_inbox_once;
+use crate::AppState;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_documents))
+        .route("/vault", get(list_vault_documents))
+        .route("/upload", post(upload_documents))
+        .route("/scan-folder", post(trigger_folder_scan))
+        .route("/reparse-all", post(reparse_all_handler))
+        .route(
+            "/{id}",
+            get(get_document)
+                .patch(update_document)
+                .delete(delete_document),
+        )
+        .route("/{id}/file", get(serve_document_file))
+        .route("/{id}/reparse", post(reparse_handler))
+        .route("/{id}/commit", post(commit_handler))
+        .route("/{id}/discard", post(discard_document))
+}
+
+#[derive(Deserialize)]
+struct ListDocsQuery {
+    status: Option<String>,
+}
+
+async fn list_documents(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Query(q): Query<ListDocsQuery>,
+) -> AppResult<Json<Vec<DocumentRecord>>> {
+    let rows = sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        SELECT * FROM documents
+        WHERE (?1 IS NULL OR status = ?1)
+        ORDER BY CASE status WHEN 'staged' THEN 0 WHEN 'error' THEN 1 ELSE 2 END, created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .bind(&q.status)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct DocumentVaultQuery {
+    status: Option<String>,
+    kind: Option<String>,
+    account_id: Option<String>,
+    year: Option<String>,
+    search: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct DocumentVaultItem {
+    id: String,
+    original_filename: String,
+    mime_type: String,
+    file_size_bytes: i64,
+    sha256: String,
+    source: String,
+    document_kind: String,
+    parser_used: String,
+    account_id: Option<String>,
+    account_name: Option<String>,
+    status: String,
+    error_message: Option<String>,
+    statement_date: Option<String>,
+    committed_at: Option<String>,
+    created_at: String,
+    has_extracted_text: i64,
+    transaction_count: i64,
+    balance_snapshot_count: i64,
+    paystub_count: i64,
+    bill_payment_count: i64,
+    mortgage_statement_count: i64,
+    investment_statement_count: i64,
+    w2_count: i64,
+    tax_return_count: i64,
+}
+
+#[derive(Serialize)]
+struct DocumentVaultKindStat {
+    kind: String,
+    count: i64,
+    total_bytes: i64,
+}
+
+#[derive(Serialize)]
+struct DocumentVaultStatusStat {
+    status: String,
+    count: i64,
+}
+
+#[derive(Serialize)]
+struct DocumentVaultSummary {
+    total_count: i64,
+    total_bytes: i64,
+    by_kind: Vec<DocumentVaultKindStat>,
+    by_status: Vec<DocumentVaultStatusStat>,
+    years: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DocumentVaultResponse {
+    items: Vec<DocumentVaultItem>,
+    total: i64,
+    summary: DocumentVaultSummary,
+}
+
+fn trim_opt(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+async fn list_vault_documents(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Query(q): Query<DocumentVaultQuery>,
+) -> AppResult<Json<DocumentVaultResponse>> {
+    let status = trim_opt(q.status.as_deref()).filter(|s| s != "all");
+    let kind = trim_opt(q.kind.as_deref()).filter(|s| s != "all");
+    let account_id = trim_opt(q.account_id.as_deref()).filter(|s| s != "all");
+    let year = trim_opt(q.year.as_deref()).filter(|s| s != "all");
+    let search_like = trim_opt(q.search.as_deref()).map(|s| format!("%{s}%"));
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+
+    let items = sqlx::query_as::<_, DocumentVaultItem>(
+        r#"
+        SELECT
+            d.id,
+            d.original_filename,
+            d.mime_type,
+            d.file_size_bytes,
+            d.sha256,
+            d.source,
+            d.document_kind,
+            d.parser_used,
+            d.account_id,
+            a.name AS account_name,
+            d.status,
+            d.error_message,
+            d.statement_date,
+            d.committed_at,
+            d.created_at,
+            CASE WHEN d.extracted_text IS NOT NULL AND length(trim(d.extracted_text)) > 0 THEN 1 ELSE 0 END AS has_extracted_text,
+            (SELECT COUNT(*) FROM transactions t WHERE t.document_id = d.id) AS transaction_count,
+            (SELECT COUNT(*) FROM balance_snapshots bs WHERE bs.document_id = d.id) AS balance_snapshot_count,
+            (SELECT COUNT(*) FROM paystubs p WHERE p.document_id = d.id) AS paystub_count,
+            (SELECT COUNT(*) FROM bill_payments bp WHERE bp.document_id = d.id) AS bill_payment_count,
+            (SELECT COUNT(*) FROM mortgage_statements ms WHERE ms.document_id = d.id) AS mortgage_statement_count,
+            (SELECT COUNT(*) FROM investment_statements invs WHERE invs.document_id = d.id) AS investment_statement_count,
+            (SELECT COUNT(*) FROM w2_forms w WHERE w.document_id = d.id) AS w2_count,
+            (SELECT COUNT(*) FROM tax_returns tr WHERE tr.document_id = d.id) AS tax_return_count
+        FROM documents d
+        LEFT JOIN accounts a ON a.id = d.account_id
+        WHERE (?1 IS NULL OR d.status = ?1)
+          AND (?2 IS NULL OR d.document_kind = ?2)
+          AND (?3 IS NULL OR d.account_id = ?3)
+          AND (?4 IS NULL OR substr(COALESCE(d.statement_date, d.created_at), 1, 4) = ?4)
+          AND (
+              ?5 IS NULL
+              OR d.original_filename LIKE ?5
+              OR d.parser_used LIKE ?5
+              OR COALESCE(a.name, '') LIKE ?5
+              OR COALESCE(d.extracted_text, '') LIKE ?5
+          )
+        ORDER BY COALESCE(d.statement_date, substr(d.created_at, 1, 10)) DESC, d.created_at DESC
+        LIMIT ?6 OFFSET ?7
+        "#,
+    )
+    .bind(&status)
+    .bind(&kind)
+    .bind(&account_id)
+    .bind(&year)
+    .bind(&search_like)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let (total,): (i64,) = sqlx::query_as(
+        r#"
+        SELECT COUNT(*)
+        FROM documents d
+        LEFT JOIN accounts a ON a.id = d.account_id
+        WHERE (?1 IS NULL OR d.status = ?1)
+          AND (?2 IS NULL OR d.document_kind = ?2)
+          AND (?3 IS NULL OR d.account_id = ?3)
+          AND (?4 IS NULL OR substr(COALESCE(d.statement_date, d.created_at), 1, 4) = ?4)
+          AND (
+              ?5 IS NULL
+              OR d.original_filename LIKE ?5
+              OR d.parser_used LIKE ?5
+              OR COALESCE(a.name, '') LIKE ?5
+              OR COALESCE(d.extracted_text, '') LIKE ?5
+          )
+        "#,
+    )
+    .bind(&status)
+    .bind(&kind)
+    .bind(&account_id)
+    .bind(&year)
+    .bind(&search_like)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let (total_count, total_bytes): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM documents",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let kind_rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT document_kind, COUNT(*) AS cnt, COALESCE(SUM(file_size_bytes), 0) AS bytes
+        FROM documents
+        GROUP BY document_kind
+        ORDER BY cnt DESC, document_kind ASC
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let status_rows: Vec<(String, i64)> = sqlx::query_as(
+        r#"
+        SELECT status, COUNT(*) AS cnt
+        FROM documents
+        GROUP BY status
+        ORDER BY cnt DESC, status ASC
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let year_rows: Vec<(String,)> = sqlx::query_as(
+        r#"
+        SELECT DISTINCT substr(COALESCE(statement_date, created_at), 1, 4) AS yr
+        FROM documents
+        WHERE length(COALESCE(statement_date, created_at)) >= 4
+        ORDER BY yr DESC
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(DocumentVaultResponse {
+        items,
+        total,
+        summary: DocumentVaultSummary {
+            total_count,
+            total_bytes,
+            by_kind: kind_rows
+                .into_iter()
+                .map(|(kind, count, total_bytes)| DocumentVaultKindStat {
+                    kind,
+                    count,
+                    total_bytes,
+                })
+                .collect(),
+            by_status: status_rows
+                .into_iter()
+                .map(|(status, count)| DocumentVaultStatusStat { status, count })
+                .collect(),
+            years: year_rows
+                .into_iter()
+                .map(|(y,)| y)
+                .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
+                .collect(),
+        },
+    }))
+}
+
+async fn get_document(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<DocumentRecord>> {
+    let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+    Ok(Json(doc))
+}
+
+#[derive(Deserialize)]
+struct UpdateDocumentRequest {
+    #[serde(default, deserialize_with = "crate::api::deserialize_double_option")]
+    account_id: Option<Option<String>>,
+}
+
+async fn update_document(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateDocumentRequest>,
+) -> AppResult<Json<DocumentRecord>> {
+    let existing = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+
+    let next_account_id = match req.account_id {
+        Some(v) => v
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        None => existing.account_id.clone(),
+    };
+
+    if let Some(ref acct_id) = next_account_id {
+        let exists: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM accounts WHERE id = ?1")
+                .bind(acct_id)
+                .fetch_optional(&state.pool)
+                .await?;
+        if exists.is_none() {
+            return Err(AppError::BadRequest("Selected account not found".to_string()));
+        }
+    }
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE documents SET account_id = ?1 WHERE id = ?2")
+        .bind(&next_account_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
+    if existing.document_kind == "paystub" {
+        sqlx::query("UPDATE paystubs SET deposit_account_id = ?1 WHERE document_id = ?2")
+            .bind(&next_account_id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    } else if existing.document_kind == "mortgage" {
+        sqlx::query("UPDATE mortgage_statements SET account_id = ?1 WHERE document_id = ?2")
+            .bind(&next_account_id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
+
+    let updated = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(updated))
+}
+
+#[derive(Serialize)]
+struct UploadItemOutcome {
+    filename: String,
+    document: Option<DocumentRecord>,
+    error: Option<String>,
+}
+
+async fn upload_documents(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    mut multipart: Multipart,
+) -> AppResult<Json<Vec<UploadItemOutcome>>> {
+    let mut explicit_account_id: Option<String> = None;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Multipart error: {e}")))?
+    {
+        let field_name = field.name().unwrap_or("").to_string();
+        if field_name == "account_id" {
+            if let Ok(val) = field.text().await {
+                let trimmed = val.trim().to_string();
+                if !trimmed.is_empty() {
+                    explicit_account_id = Some(trimmed);
+                }
+            }
+            continue;
+        }
+        let filename = field
+            .file_name()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "upload.bin".to_string());
+        let data = field
+            .bytes()
+            .await
+            .map_err(|e| AppError::BadRequest(format!("Failed reading uploaded file: {e}")))?;
+        files.push((filename, data.to_vec()));
+    }
+
+    if files.is_empty() {
+        return Err(AppError::BadRequest(
+            "No files provided in multipart upload".to_string(),
+        ));
+    }
+
+    let mut outcomes = Vec::new();
+    for (filename, bytes) in files {
+        match ingest_file_bytes(
+            &state.pool,
+            &state.config,
+            &filename,
+            &bytes,
+            "upload",
+            explicit_account_id.clone(),
+        )
+        .await
+        {
+            Ok(doc) => outcomes.push(UploadItemOutcome {
+                filename,
+                document: Some(doc),
+                error: None,
+            }),
+            Err(err) => outcomes.push(UploadItemOutcome {
+                filename,
+                document: None,
+                error: Some(err.to_string()),
+            }),
+        }
+    }
+
+    Ok(Json(outcomes))
+}
+
+async fn trigger_folder_scan(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let count = scan_inbox_once(&state.pool, &state.config)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({
+        "ingested": count,
+        "inbox_dir": state.config.inbox_dir().display().to_string()
+    })))
+}
+
+async fn reparse_all_handler(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let reparsed = reparse_all_staged(&state.pool, &state.config).await?;
+    Ok(Json(serde_json::json!({ "reparsed": reparsed })))
+}
+
+#[derive(Deserialize)]
+struct ServeFileQuery {
+    download: Option<bool>,
+}
+
+async fn serve_document_file(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<ServeFileQuery>,
+) -> AppResult<Response> {
+    let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+
+    let abs_path = state.config.archive_dir().join(&doc.stored_path);
+    let bytes = tokio::fs::read(&abs_path)
+        .await
+        .map_err(|e| AppError::NotFound(format!("Archived file missing: {e}")))?;
+
+    let safe_name = doc
+        .original_filename
+        .replace(['"', '\r', '\n'], "");
+    let disposition = if q.download.unwrap_or(false) {
+        format!("attachment; filename=\"{safe_name}\"")
+    } else {
+        format!("inline; filename=\"{safe_name}\"")
+    };
+
+    let resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, doc.mime_type),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        bytes,
+    )
+        .into_response();
+
+    Ok(resp)
+}
+
+async fn reparse_handler(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<ReparseRequest>,
+) -> AppResult<Json<DocumentRecord>> {
+    let updated = reparse_document(&state.pool, &state.config, &id, req).await?;
+    Ok(Json(updated))
+}
+
+async fn commit_handler(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<CommitDocumentRequest>,
+) -> AppResult<Json<CommitResult>> {
+    let result = commit_document(&state.pool, &id, req).await?;
+    Ok(Json(result))
+}
+
+async fn discard_document(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    sqlx::query("UPDATE documents SET status = 'discarded' WHERE id = ?1")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn delete_document(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+
+    let abs = state.config.archive_dir().join(&doc.stored_path);
+    let _ = tokio::fs::remove_file(abs).await;
+
+    delete_row_or_not_found(
+        &state.pool,
+        "DELETE FROM documents WHERE id = ?1",
+        &id,
+        "Document not found",
+    )
+    .await
+}
