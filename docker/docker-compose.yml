@@ -1,0 +1,36 @@
+services:
+  homebudget:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: homebudget:latest
+    container_name: homebudget
+    restart: unless-stopped
+    ports:
+      # Point your reverse proxy for budget.home.samuelherts.com -> NAS_IP:8085
+      - "8085:8080"
+    environment:
+      HOMEBUDGET_HOST: 0.0.0.0
+      HOMEBUDGET_PORT: 8080
+      HOMEBUDGET_DATA_DIR: /data
+      HOMEBUDGET_FRONTEND_DIR: /app/frontend/dist
+      # Set to true when accessed via HTTPS at https://budget.home.samuelherts.com
+      HOMEBUDGET_COOKIE_SECURE: "true"
+      HOMEBUDGET_WATCH_INTERVAL_SECS: "5"
+      RUST_LOG: homebudget=info,tower_http=info
+      # Optional AI Assistant & Analysis (disabled by default for 100% deterministic local mode)
+      # AI_PROVIDER: "openai_compatible" # disabled | openai_compatible | gemini
+      # OPENAI_BASE_URL: "http://host.docker.internal:11434/v1"
+      # OPENAI_MODEL: "qwen2.5:14b"
+      # OPENAI_API_KEY: ""
+      # GEMINI_API_KEY: "your-gemini-api-key"
+      # GEMINI_MODEL: "auto"
+    volumes:
+      # Stores homebudget.db (SQLite WAL), /archive/YYYY/MM/, and /inbox/
+      - /volume1/docker/homebudget/data:/data
+      # Optional: mount a dedicated Synology SMB shared folder as your drop-in inbox:
+      # - /volume1/FinanceInbox:/data/inbox
+    deploy:
+      resources:
+        limits:
+          memory: 384M

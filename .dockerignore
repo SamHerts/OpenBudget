@@ -1,0 +1,23 @@
+# Version control & editor junk
+.git/
+.gitignore
+.DS_Store
+.idea/
+.vscode/
+Refactor.md
+
+# Local runtime data & secrets (never bake personal financial data into images!)
+data/
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+
+# Build artifacts & local dependencies
+backend/target/
+**/*.rs.bk
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+**/*.tsbuildinfo
