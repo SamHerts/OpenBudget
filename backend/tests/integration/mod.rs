@@ -1,0 +1,10 @@
+//! Domain-grouped integration test suites compiled into the single `integration_api` binary.
+
+mod ai_assistant;
+mod auth_ledger;
+mod bills;
+mod dashboard;
+mod documents_mortgages;
+mod investments;
+mod migrations;
+mod rules_transactions;
