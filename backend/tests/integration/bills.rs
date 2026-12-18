@@ -381,3 +381,276 @@ async fn test_recurring_bills_schedules_periods_and_statuses() {
         .unwrap();
     assert_eq!(find_bill(&dec3, "Mortgage").status, "awaiting");
 }
+
+#[tokio::test]
+async fn test_bill_regex_patterns_autogenerate_and_matching() {
+    let app = setup_authenticated_app().await;
+
+    // 1. Create Amex Platinum card account
+    let acct_id = app
+        .seed_account("Amex Platinum", "American Express", "credit_card", 100_000)
+        .await;
+
+    // 2. Seed realistic Walmart+ Membership charges using TWO different merchant names + unrelated Walmart.com orders + Amex credits
+    let seed_rows: &[(&str, &str, &str, &str, i64)] = &[
+        ("tx-wmt-nov", "2025-11-18", "WMT PLUS Nov 2025 02737 8009666546 AR", "WMT PLUS Nov 2025 02737 8009666546 AR", -1_418),
+        ("tx-wmt-dec", "2025-12-18", "WMT PLUS Dec 2025 02737 8009666546 AR", "WMT PLUS Dec 2025 02737 8009666546 AR", -1_418),
+        ("tx-wmt-jan", "2026-01-19", "Wmt Plus Jan 2026 Walmart.com AR", "WMT PLUS JAN 2026 WALMART.COM AR", -1_418),
+        ("tx-wm-feb", "2026-02-19", "Walmart+ Member 02/26 02737 8009666546 AR", "Walmart+ Member 02/26 02737 8009666546 AR", -1_418),
+        ("tx-wm-mar", "2026-03-18", "Walmart+ Member 03/26 02737 8009666546 AR", "Walmart+ Member 03/26 02737 8009666546 AR", -1_418),
+        ("tx-wm-order", "2026-03-18", "Walmart.com Bentonville AR", "WALMART.COM BENTONVILLE AR", -7_147),
+        ("tx-wm-credit", "2026-03-18", "Platinum Walmart+ Credit", "Platinum Walmart+ Credit", 1_418),
+    ];
+    for (id, dt, merchant, raw_desc, amt) in seed_rows {
+        app.seed_tx(
+            SeedTx::new(&acct_id, dt, merchant, *amt)
+                .id(id)
+                .raw_description(raw_desc),
+        )
+        .await;
+    }
+
+    // 3. Auto-generate regex from one "Walmart+ Member" tx and one "WMT PLUS" tx
+    let (status, gen_body) = app
+        .post_json(
+            "/api/v1/bills/pattern/generate",
+            json!({
+                "transaction_ids": ["tx-wm-feb", "tx-wmt-dec"],
+                "account_id": acct_id
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(gen_body["vendor_match_type"], "regex");
+    assert_eq!(gen_body["selected_count"], 2);
+    let generated_pattern = gen_body["pattern"].as_str().unwrap().to_string();
+    assert_eq!(generated_pattern, r"(?i)(?:Walmart\+ Member|WMT PLUS)");
+    assert_eq!(gen_body["preview"]["valid"], true);
+    assert_eq!(gen_body["preview"]["matched_count"], 5); // All 5 membership charges, excluding Walmart.com & Credit!
+
+    // 4. Pattern preview rejects invalid regex cleanly with valid=false
+    let (status, bad_prev) = app
+        .post_json(
+            "/api/v1/bills/pattern/preview",
+            json!({
+                "vendor_pattern": "(unclosed",
+                "vendor_match_type": "regex",
+                "account_id": acct_id
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bad_prev["valid"], false);
+    assert!(bad_prev["error"].as_str().is_some());
+
+    // 5. Creating a bill with invalid regex fails with 400 Bad Request
+    let (status, _) = app
+        .post_json(
+            "/api/v1/bills",
+            json!({
+                "name": "Bad Regex Bill",
+                "vendor_pattern": "[broken",
+                "vendor_match_type": "regex",
+                "expected_amount_cents": 1_418
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 6. Create Walmart+ bill initially with literal contains (broken multi-name pattern), then PATCH to generated regex
+    let (status, bill_json) = app
+        .post_json(
+            "/api/v1/bills",
+            json!({
+                "name": "Walmart+ Membership",
+                "vendor_pattern": "Walmart+ Member",
+                "vendor_match_type": "contains",
+                "account_id": acct_id,
+                "expected_amount_cents": 1_418,
+                "offset_cents": 1_418,
+                "offset_pattern": "Platinum Walmart+ Credit",
+                "frequency": "monthly",
+                "due_day": 18
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let bill_id = bill_json["id"].as_str().unwrap().to_string();
+    assert_eq!(bill_json["vendor_match_type"], "contains");
+
+    let as_of = NaiveDate::from_ymd_opt(2026, 3, 25).unwrap();
+    // With literal "Walmart+ Member", Dec 2025 ("WMT PLUS Dec 2025") is missed (overdue)
+    let dec_before = compute_bills_for_month_as_of(app.pool(), "2025-12", as_of)
+        .await
+        .unwrap();
+    assert_eq!(dec_before[0].status, "overdue");
+
+    // PATCH to regex mode with the auto-generated pattern
+    let (status, updated) = app
+        .patch_json(
+            &format!("/api/v1/bills/{bill_id}"),
+            json!({
+                "vendor_pattern": generated_pattern,
+                "vendor_match_type": "regex"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["vendor_match_type"], "regex");
+    assert_eq!(updated["vendor_pattern"], generated_pattern);
+
+    // Now BOTH Dec 2025 ("WMT PLUS") AND Mar 2026 ("Walmart+ Member") are PAID, and credit offset still works!
+    let dec_after = compute_bills_for_month_as_of(app.pool(), "2025-12", as_of)
+        .await
+        .unwrap();
+    assert_eq!(dec_after[0].status, "paid");
+    assert_eq!(dec_after[0].paid_date.as_deref(), Some("2025-12-18"));
+
+    let mar_after = compute_bills_for_month_as_of(app.pool(), "2026-03", as_of)
+        .await
+        .unwrap();
+    assert_eq!(mar_after[0].status, "paid");
+    assert_eq!(mar_after[0].paid_date.as_deref(), Some("2026-03-18"));
+    assert_eq!(mar_after[0].actual_amount_cents, 1_418);
+    assert_eq!(mar_after[0].avg_6m_cents, Some(1_418));
+    assert!(mar_after[0].offset_matched);
+    assert_eq!(mar_after[0].net_amount_cents, 0);
+
+    // 7. Transactions regex search returns all 5 membership charges (excluding Walmart.com order)
+    let encoded_pat = generated_pattern
+        .replace('+', "%2B")
+        .replace(' ', "%20")
+        .replace('|', "%7C")
+        .replace('\\', "%5C")
+        .replace('?', "%3F");
+    let (status, tx_page) = app
+        .get_json(&format!(
+            "/api/v1/transactions?search={encoded_pat}&search_regex=true&include_transfers=false"
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tx_page["total"], 5);
+
+    // 8. Auto-discovery recognizes WMT PLUS as already tracked via regex bill
+    let (status, disc) = app.get_json("/api/v1/bills/discover").await;
+    assert_eq!(status, StatusCode::OK);
+    let cands = disc["candidates"].as_array().unwrap();
+    assert!(
+        !cands.iter().any(|c| {
+            let n = c["suggested_name"].as_str().unwrap_or("").to_lowercase();
+            n.contains("wmt") || n.contains("walmart")
+        }),
+        "regex-tracked Walmart+/WMT Plus should not be rediscovered: {cands:?}"
+    );
+
+    // 9. Pattern preview surfaces matching transactions hidden behind is_transfer = 1
+    app.seed_tx(
+        SeedTx::new(&acct_id, "2026-05-01", "Annual Membership Fee", -79500)
+            .id("tx-annual-xfer")
+            .raw_description("ANNUAL MEMBERSHIP FEE")
+            .transfer(),
+    )
+    .await;
+
+    let (status, prev_xfer) = app
+        .post_json(
+            "/api/v1/bills/pattern/preview",
+            json!({
+                "vendor_pattern": "Annual Membership Fee",
+                "vendor_match_type": "contains",
+                "account_id": acct_id
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(prev_xfer["valid"], true);
+    assert_eq!(prev_xfer["matched_count"], 0);
+    assert_eq!(prev_xfer["skipped_transfer_count"], 1);
+    assert_eq!(prev_xfer["skipped_transfers"][0]["id"], "tx-annual-xfer");
+}
+
+/// Changing a bill's match type or clearing its pattern must not silently stop it from
+/// matching, and credit offsets follow the same literal-match and exclusion rules as the
+/// main bill match.
+#[tokio::test]
+async fn test_bill_pattern_edits_preserve_matching_and_offsets_respect_exclusions() {
+    let app = setup_authenticated_app().await;
+    let acct_id = app
+        .seed_account("Rewards Card", "Test Bank", "credit_card", 100_000)
+        .await;
+    app.seed_tx(SeedTx::new(&acct_id, "2026-03-05", "GOOGLE *FI NBLC3V", -6_500).id("tx-fi"))
+        .await;
+    // Excluded credit that would otherwise match the offset pattern.
+    app.seed_tx(
+        SeedTx::new(&acct_id, "2026-03-06", "Fi Statement Credit", 6_500)
+            .id("tx-fi-credit")
+            .excluded(),
+    )
+    .await;
+    // "%" must be matched literally, not as a SQL LIKE wildcard.
+    app.seed_tx(SeedTx::new(&acct_id, "2026-03-07", "Fi Statement Bonus", 6_500).id("tx-fi-bonus"))
+        .await;
+
+    let as_of = NaiveDate::from_ymd_opt(2026, 3, 25).unwrap();
+    let status_of = |items: Vec<BillStatusItem>| {
+        let b = items
+            .iter()
+            .find(|i| i.bill.name.starts_with("Google"))
+            .expect("Google Fi bill");
+        (b.status.clone(), b.offset_matched)
+    };
+
+    let (status, bill) = app
+        .post_json(
+            "/api/v1/bills",
+            json!({
+                "name": "Google Fi",
+                "vendor_pattern": "Google *fi",
+                "vendor_match_type": "contains",
+                "account_id": acct_id,
+                "expected_amount_cents": 6_500,
+                "offset_cents": 6_500,
+                "offset_pattern": "Fi Statement%",
+                "due_day": 5
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let bill_id = bill["id"].as_str().unwrap().to_string();
+    let item = status_of(compute_bills_for_month_as_of(app.pool(), "2026-03", as_of).await.unwrap());
+    assert_eq!(item.0, "paid");
+    assert!(!item.1, "excluded credit and LIKE wildcard must not match");
+
+    // Switch to regex without a new pattern: the literal is escaped and still matches.
+    let (status, updated) = app
+        .patch_json(
+            &format!("/api/v1/bills/{bill_id}"),
+            json!({ "vendor_match_type": "regex" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["vendor_pattern"], r"Google \*fi");
+    let item = status_of(compute_bills_for_month_as_of(app.pool(), "2026-03", as_of).await.unwrap());
+    assert_eq!(item.0, "paid");
+
+    // Switching away from regex without a pattern is rejected.
+    let (status, _) = app
+        .patch_json(
+            &format!("/api/v1/bills/{bill_id}"),
+            json!({ "vendor_match_type": "contains" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // An explicitly empty pattern falls back to the (escaped) bill name, as on create.
+    let (status, updated) = app
+        .patch_json(
+            &format!("/api/v1/bills/{bill_id}"),
+            json!({ "name": "Google *Fi", "vendor_pattern": "   " }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["vendor_pattern"], r"Google \*Fi");
+    let item = status_of(compute_bills_for_month_as_of(app.pool(), "2026-03", as_of).await.unwrap());
+    assert_eq!(item.0, "paid");
+}
