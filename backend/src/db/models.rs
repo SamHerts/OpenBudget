@@ -64,9 +64,22 @@ pub struct Category {
     pub color: String,
     pub icon: String,
     pub monthly_budget_cents: Option<i64>,
+    pub rollover_enabled: i64,
+    pub rollover_start_month: Option<String>,
+    pub rollover_carry_negative: i64,
+    pub rollover_cap_cents: Option<i64>,
     pub sort_order: i64,
     pub is_system: i64,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct BudgetOverride {
+    pub category_id: String,
+    pub month: String,
+    pub budget_cents: i64,
+    pub notes: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]

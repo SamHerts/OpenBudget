@@ -63,6 +63,10 @@ fn test_natural_language_purchase_classifier() {
         sort_order: 10,
         is_system: 0,
         created_at: String::new(),
+        rollover_enabled: 0,
+        rollover_start_month: None,
+        rollover_carry_negative: 0,
+        rollover_cap_cents: None,
     };
     let cats = vec![
         mk_cat("c_house", "Housing & Rent", "expense"),

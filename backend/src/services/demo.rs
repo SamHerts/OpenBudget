@@ -9,6 +9,7 @@ use crate::error::AppResult;
 
 const FINANCIAL_TABLES: &[&str] = &[
     "bill_payments",
+    "budget_overrides",
     "investment_holdings",
     "investment_statements",
     "investment_projection_settings",

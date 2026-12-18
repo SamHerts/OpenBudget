@@ -44,6 +44,12 @@ struct CreateCategoryRequest {
     #[serde(default = "default_icon")]
     icon: String,
     monthly_budget_cents: Option<i64>,
+    #[serde(default)]
+    rollover_enabled: bool,
+    rollover_start_month: Option<String>,
+    #[serde(default)]
+    rollover_carry_negative: bool,
+    rollover_cap_cents: Option<i64>,
 }
 
 fn default_kind() -> String {
@@ -56,6 +62,44 @@ fn default_icon() -> String {
     "tag".to_string()
 }
 
+fn validate_kind(kind: &str) -> AppResult<&str> {
+    match kind {
+        "expense" | "income" | "transfer" | "savings" => Ok(kind),
+        other => Err(AppError::BadRequest(format!(
+            "Invalid category kind '{other}'. Expected expense, income, transfer, or savings."
+        ))),
+    }
+}
+
+fn normalize_opt_month(raw: Option<String>) -> AppResult<Option<String>> {
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let (y, m) = crate::date_util::parse_ym(trimmed).ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "Invalid rollover_start_month '{trimmed}'. Expected YYYY-MM."
+                ))
+            })?;
+            Ok(Some(crate::date_util::format_ym(y, m)))
+        }
+    }
+}
+
+fn validate_non_negative_opt(val: Option<i64>, field: &str) -> AppResult<Option<i64>> {
+    if let Some(v) = val
+        && v < 0
+    {
+        return Err(AppError::BadRequest(format!(
+            "{field} must be greater than or equal to 0"
+        )));
+    }
+    Ok(val)
+}
+
 async fn create_category(
     State(state): State<AppState>,
     AuthUser(_): AuthUser,
@@ -65,19 +109,32 @@ async fn create_category(
     if name.is_empty() {
         return Err(AppError::BadRequest("Category name is required".to_string()));
     }
+    let kind = validate_kind(req.kind.trim())?;
+    let budget = validate_non_negative_opt(req.monthly_budget_cents, "monthly_budget_cents")?;
+    let rollover_cap = validate_non_negative_opt(req.rollover_cap_cents, "rollover_cap_cents")?;
+    let rollover_start = normalize_opt_month(req.rollover_start_month)?;
+
     let id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"
-        INSERT INTO categories (id, name, kind, color, icon, monthly_budget_cents, sort_order)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, 150)
+        INSERT INTO categories (
+            id, name, kind, color, icon, monthly_budget_cents,
+            rollover_enabled, rollover_start_month, rollover_carry_negative, rollover_cap_cents,
+            sort_order
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 150)
         "#,
     )
     .bind(&id)
     .bind(name)
-    .bind(&req.kind)
+    .bind(kind)
     .bind(&req.color)
     .bind(&req.icon)
-    .bind(req.monthly_budget_cents)
+    .bind(budget)
+    .bind(if req.rollover_enabled { 1i64 } else { 0i64 })
+    .bind(rollover_start)
+    .bind(if req.rollover_carry_negative { 1i64 } else { 0i64 })
+    .bind(rollover_cap)
     .execute(&state.pool)
     .await?;
 
@@ -96,6 +153,12 @@ struct UpdateCategoryRequest {
     icon: Option<String>,
     #[serde(default, deserialize_with = "crate::api::deserialize_double_option")]
     monthly_budget_cents: Option<Option<i64>>,
+    rollover_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "crate::api::deserialize_double_option")]
+    rollover_start_month: Option<Option<String>>,
+    rollover_carry_negative: Option<bool>,
+    #[serde(default, deserialize_with = "crate::api::deserialize_double_option")]
+    rollover_cap_cents: Option<Option<i64>>,
 }
 
 async fn update_category(
@@ -110,19 +173,71 @@ async fn update_category(
         .await?
         .ok_or_else(|| AppError::NotFound("Category not found".to_string()))?;
 
+    let next_name = match req.name {
+        Some(n) => {
+            let trimmed = n.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::BadRequest("Category name cannot be empty".to_string()));
+            }
+            trimmed.to_string()
+        }
+        None => existing.name,
+    };
+
+    let next_kind = match req.kind {
+        Some(k) => validate_kind(k.trim())?.to_string(),
+        None => existing.kind,
+    };
+
     let budget = match req.monthly_budget_cents {
-        Some(v) => v,
+        Some(v) => validate_non_negative_opt(v, "monthly_budget_cents")?,
         None => existing.monthly_budget_cents,
     };
 
+    let rollover_enabled = match req.rollover_enabled {
+        Some(b) => if b { 1i64 } else { 0i64 },
+        None => existing.rollover_enabled,
+    };
+
+    let rollover_start_month = match req.rollover_start_month {
+        Some(opt) => normalize_opt_month(opt)?,
+        None => existing.rollover_start_month,
+    };
+
+    let rollover_carry_negative = match req.rollover_carry_negative {
+        Some(b) => if b { 1i64 } else { 0i64 },
+        None => existing.rollover_carry_negative,
+    };
+
+    let rollover_cap_cents = match req.rollover_cap_cents {
+        Some(v) => validate_non_negative_opt(v, "rollover_cap_cents")?,
+        None => existing.rollover_cap_cents,
+    };
+
     sqlx::query(
-        "UPDATE categories SET name = ?1, kind = ?2, color = ?3, icon = ?4, monthly_budget_cents = ?5 WHERE id = ?6",
+        r#"
+        UPDATE categories
+        SET name = ?1,
+            kind = ?2,
+            color = ?3,
+            icon = ?4,
+            monthly_budget_cents = ?5,
+            rollover_enabled = ?6,
+            rollover_start_month = ?7,
+            rollover_carry_negative = ?8,
+            rollover_cap_cents = ?9
+        WHERE id = ?10
+        "#,
     )
-    .bind(req.name.unwrap_or(existing.name))
-    .bind(req.kind.unwrap_or(existing.kind))
+    .bind(next_name)
+    .bind(next_kind)
     .bind(req.color.unwrap_or(existing.color))
     .bind(req.icon.unwrap_or(existing.icon))
     .bind(budget)
+    .bind(rollover_enabled)
+    .bind(rollover_start_month)
+    .bind(rollover_carry_negative)
+    .bind(rollover_cap_cents)
     .bind(&id)
     .execute(&state.pool)
     .await?;
