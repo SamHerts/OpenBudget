@@ -182,6 +182,8 @@ pub struct RecurringBill {
     pub id: String,
     pub name: String,
     pub vendor_pattern: String,
+    #[sqlx(default)]
+    pub vendor_match_type: String,
     pub category_id: Option<String>,
     pub account_id: Option<String>,
     pub expected_amount_cents: i64,

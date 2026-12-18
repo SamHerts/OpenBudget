@@ -1059,6 +1059,7 @@ mod tests {
             id: "b1".to_string(),
             name: "Electric".to_string(),
             vendor_pattern: "CUB".to_string(),
+            vendor_match_type: "contains".to_string(),
             category_id: None,
             account_id: None,
             expected_amount_cents: 17_500,
