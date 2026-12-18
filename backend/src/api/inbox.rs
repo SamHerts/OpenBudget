@@ -61,6 +61,7 @@ async fn list_documents(
 
 #[derive(Deserialize)]
 struct DocumentVaultQuery {
+    /// Exact status, `all`, or `needs_review` (staged + error).
     status: Option<String>,
     kind: Option<String>,
     account_id: Option<String>,
@@ -124,6 +125,8 @@ struct DocumentVaultItem {
     investment_statement_count: i64,
     w2_count: i64,
     tax_return_count: i64,
+    /// Parsed payload, only populated for documents still awaiting review.
+    staged_payload_json: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -201,10 +204,11 @@ async fn list_vault_documents(
             (SELECT COUNT(*) FROM mortgage_statements ms WHERE ms.document_id = d.id) AS mortgage_statement_count,
             (SELECT COUNT(*) FROM investment_statements invs WHERE invs.document_id = d.id) AS investment_statement_count,
             (SELECT COUNT(*) FROM w2_forms w WHERE w.document_id = d.id) AS w2_count,
-            (SELECT COUNT(*) FROM tax_returns tr WHERE tr.document_id = d.id) AS tax_return_count
+            (SELECT COUNT(*) FROM tax_returns tr WHERE tr.document_id = d.id) AS tax_return_count,
+            CASE WHEN d.status IN ('staged', 'error') THEN d.staged_payload_json END AS staged_payload_json
         FROM documents d
         LEFT JOIN accounts a ON a.id = d.account_id
-        WHERE (?1 IS NULL OR d.status = ?1)
+        WHERE (?1 IS NULL OR d.status = ?1 OR (?1 = 'needs_review' AND d.status IN ('staged', 'error')))
           AND (?2 IS NULL OR d.document_kind = ?2)
           AND (?3 IS NULL OR d.account_id = ?3)
           AND (?4 IS NULL OR substr(COALESCE(d.statement_date, d.created_at), 1, 4) = ?4)
@@ -235,7 +239,7 @@ async fn list_vault_documents(
         SELECT COUNT(*)
         FROM documents d
         LEFT JOIN accounts a ON a.id = d.account_id
-        WHERE (?1 IS NULL OR d.status = ?1)
+        WHERE (?1 IS NULL OR d.status = ?1 OR (?1 = 'needs_review' AND d.status IN ('staged', 'error')))
           AND (?2 IS NULL OR d.document_kind = ?2)
           AND (?3 IS NULL OR d.account_id = ?3)
           AND (?4 IS NULL OR substr(COALESCE(d.statement_date, d.created_at), 1, 4) = ?4)
