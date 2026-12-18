@@ -1,7 +1,7 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::api::delete_row_or_not_found;
@@ -12,8 +12,8 @@ use crate::services::analytics::{
     compute_bills_for_month, default_current_month, occurrence_due_date_for_month, BillStatusItem,
 };
 use crate::services::bill_patterns::{
-    default_bill_pattern, literal_pattern_to_regex, validate_bill_match_type,
-    validate_bill_pattern,
+    default_bill_pattern, generate_regex_from_transactions, literal_pattern_to_regex,
+    validate_bill_match_type, validate_bill_pattern, BillVendorMatcher, PatternSourceTx,
 };
 use crate::services::bills_discovery::{
     discover_recurring_bills, dismiss_fingerprint, reset_dismissed_fingerprints,
@@ -25,6 +25,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_bills).post(create_bill))
         .route("/bulk", post(bulk_create_bills))
+        .route("/pattern/preview", post(preview_bill_pattern))
+        .route("/pattern/generate", post(generate_bill_pattern))
         .route("/discover", get(discover_bills))
         .route("/discover/dismiss", post(dismiss_discovered_bill))
         .route(
@@ -474,4 +476,237 @@ async fn bulk_create_bills(
     }
     tx.commit().await?;
     Ok(Json(created))
+}
+
+#[derive(Deserialize)]
+struct PreviewPatternRequest {
+    vendor_pattern: String,
+    #[serde(default = "default_match_type")]
+    vendor_match_type: String,
+    account_id: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct BillPatternMatchTx {
+    id: String,
+    tx_date: String,
+    merchant: String,
+    raw_description: String,
+    amount_cents: i64,
+    account_id: String,
+    account_name: String,
+}
+
+#[derive(Serialize)]
+struct PreviewPatternResponse {
+    valid: bool,
+    error: Option<String>,
+    matched_count: usize,
+    distinct_merchants: Vec<String>,
+    matches: Vec<BillPatternMatchTx>,
+    /// Count of matching outflow transactions hidden only because they are flagged `is_transfer = 1`.
+    skipped_transfer_count: usize,
+    skipped_transfers: Vec<BillPatternMatchTx>,
+}
+
+async fn run_pattern_preview(
+    pool: &sqlx::SqlitePool,
+    match_type: &str,
+    pattern: &str,
+    account_id: Option<&str>,
+    limit: usize,
+) -> AppResult<PreviewPatternResponse> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Ok(PreviewPatternResponse {
+            valid: false,
+            error: Some("Pattern cannot be empty".to_string()),
+            matched_count: 0,
+            distinct_merchants: Vec::new(),
+            matches: Vec::new(),
+            skipped_transfer_count: 0,
+            skipped_transfers: Vec::new(),
+        });
+    }
+
+    let matcher = match BillVendorMatcher::new(match_type, trimmed) {
+        Ok(m) => m,
+        Err(err) => {
+            return Ok(PreviewPatternResponse {
+                valid: false,
+                error: Some(err),
+                matched_count: 0,
+                distinct_merchants: Vec::new(),
+                matches: Vec::new(),
+                skipped_transfer_count: 0,
+                skipped_transfers: Vec::new(),
+            });
+        }
+    };
+
+    let acct_filter = account_id.map(str::trim).filter(|s| !s.is_empty());
+    type Row = (String, String, String, String, i64, i64, String, String);
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"
+        SELECT t.id, t.tx_date, t.merchant, t.raw_description, t.amount_cents, t.is_transfer, t.account_id, a.name
+        FROM transactions t
+        JOIN accounts a ON a.id = t.account_id
+        WHERE t.amount_cents < 0
+          AND t.is_excluded = 0
+          AND (?1 IS NULL OR t.account_id = ?1)
+        ORDER BY t.tx_date DESC, t.created_at DESC
+        "#,
+    )
+    .bind(acct_filter)
+    .fetch_all(pool)
+    .await?;
+
+    let mut matched_count = 0usize;
+    let mut distinct_merchants: Vec<String> = Vec::new();
+    let mut matches: Vec<BillPatternMatchTx> = Vec::new();
+    let mut skipped_transfer_count = 0usize;
+    let mut skipped_transfers: Vec<BillPatternMatchTx> = Vec::new();
+
+    for (id, tx_date, merchant, raw_description, amount_cents, is_transfer, acct_id, account_name) in
+        rows
+    {
+        if !matcher.matches(&merchant, &raw_description) {
+            continue;
+        }
+        if is_transfer != 0 {
+            skipped_transfer_count += 1;
+            if skipped_transfers.len() < 10 {
+                skipped_transfers.push(BillPatternMatchTx {
+                    id,
+                    tx_date,
+                    merchant,
+                    raw_description,
+                    amount_cents,
+                    account_id: acct_id,
+                    account_name,
+                });
+            }
+            continue;
+        }
+        matched_count += 1;
+        if !distinct_merchants
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(&merchant))
+            && distinct_merchants.len() < 20
+        {
+            distinct_merchants.push(merchant.clone());
+        }
+        if matches.len() < limit {
+            matches.push(BillPatternMatchTx {
+                id,
+                tx_date,
+                merchant,
+                raw_description,
+                amount_cents,
+                account_id: acct_id,
+                account_name,
+            });
+        }
+    }
+
+    Ok(PreviewPatternResponse {
+        valid: true,
+        error: None,
+        matched_count,
+        distinct_merchants,
+        matches,
+        skipped_transfer_count,
+        skipped_transfers,
+    })
+}
+
+async fn preview_bill_pattern(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Json(req): Json<PreviewPatternRequest>,
+) -> AppResult<Json<PreviewPatternResponse>> {
+    let match_type = validate_bill_match_type(&req.vendor_match_type)?;
+    let limit = req.limit.unwrap_or(25).clamp(1, 100);
+    let resp = run_pattern_preview(
+        &state.pool,
+        &match_type,
+        &req.vendor_pattern,
+        req.account_id.as_deref(),
+        limit,
+    )
+    .await?;
+    Ok(Json(resp))
+}
+
+#[derive(Deserialize)]
+struct GeneratePatternRequest {
+    transaction_ids: Vec<String>,
+    account_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GeneratePatternResponse {
+    pattern: String,
+    vendor_match_type: String,
+    branches: Vec<String>,
+    selected_count: usize,
+    preview: PreviewPatternResponse,
+}
+
+async fn generate_bill_pattern(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Json(req): Json<GeneratePatternRequest>,
+) -> AppResult<Json<GeneratePatternResponse>> {
+    let mut unique_ids: Vec<String> = Vec::new();
+    for raw in &req.transaction_ids {
+        let id = raw.trim();
+        if !id.is_empty() && !unique_ids.iter().any(|existing| existing == id) {
+            unique_ids.push(id.to_string());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Err(AppError::BadRequest(
+            "Select at least one transaction to generate a pattern".to_string(),
+        ));
+    }
+
+    let mut sources: Vec<PatternSourceTx> = Vec::with_capacity(unique_ids.len());
+    for id in &unique_ids {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT merchant, raw_description FROM transactions WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await?;
+        if let Some((merchant, raw_description)) = row {
+            sources.push(PatternSourceTx {
+                merchant,
+                raw_description,
+            });
+        }
+    }
+    if sources.is_empty() {
+        return Err(AppError::NotFound(
+            "No matching transactions found for the provided IDs".to_string(),
+        ));
+    }
+
+    let generated = generate_regex_from_transactions(&sources);
+    let preview = run_pattern_preview(
+        &state.pool,
+        &generated.match_type,
+        &generated.pattern,
+        req.account_id.as_deref(),
+        25,
+    )
+    .await?;
+
+    Ok(Json(GeneratePatternResponse {
+        pattern: generated.pattern,
+        vendor_match_type: generated.match_type,
+        branches: generated.branches,
+        selected_count: sources.len(),
+        preview,
+    }))
 }
