@@ -19,6 +19,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 
+use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -340,6 +341,14 @@ pub(super) fn extract_period_end_date(text: &str) -> Option<String> {
 }
 
 pub(super) fn detect_year_from_text(text: &str) -> Option<i32> {
+    detect_year_from_text_as_of(text, crate::date_util::current_year())
+}
+
+/// Most frequent 4-digit year in the document head. Deterministic: ties go to the later
+/// year. Years after `current_year` are ignored when any other year is present, since a
+/// statement cannot be dated in the future but often mentions future dates (e.g. "changes
+/// effective 02/01/2027" on a November 2026 statement).
+fn detect_year_from_text_as_of(text: &str, current_year: i32) -> Option<i32> {
     let head: String = text.lines().take(80).collect::<Vec<_>>().join("\n");
     let mut counts: HashMap<i32, usize> = HashMap::new();
     for cap in YEAR_RE.captures_iter(&head) {
@@ -347,7 +356,10 @@ pub(super) fn detect_year_from_text(text: &str) -> Option<i32> {
             *counts.entry(y).or_insert(0) += 1;
         }
     }
-    if let Some((y, _)) = counts.into_iter().max_by_key(|(_, c)| *c) {
+    if counts.keys().any(|y| *y <= current_year) {
+        counts.retain(|y, _| *y <= current_year);
+    }
+    if let Some((y, _)) = counts.into_iter().max_by_key(|(y, c)| (*c, *y)) {
         return Some(y);
     }
     if let Some(cap) = SHORT_YEAR_RE.captures(&head)
@@ -356,6 +368,33 @@ pub(super) fn detect_year_from_text(text: &str) -> Option<i32> {
         return Some(2000 + yy);
     }
     None
+}
+
+/// Resolve a statement row date against the statement closing date.
+///
+/// Dates written with a year are returned as-is. Yearless dates (`11/05`, `Nov 05`) take
+/// the closing date's year, rolling back one year when that would put them more than 15
+/// days after closing, so `12/27` on a `2026-01-25` statement becomes `2025-12-27`.
+/// Without a closing date, falls back to `fallback_year`.
+pub(super) fn resolve_statement_row_date(
+    raw: &str,
+    closing: Option<NaiveDate>,
+    fallback_year: Option<i32>,
+) -> Option<String> {
+    let Some(close) = closing else {
+        return parse_date_flexible(raw, fallback_year);
+    };
+    // If the default year doesn't change the result, the row carries its own year.
+    let probe = parse_date_flexible(raw, Some(2000));
+    if probe.is_some() && probe == parse_date_flexible(raw, Some(2004)) {
+        return probe;
+    }
+    let latest_allowed = close + chrono::Duration::days(15);
+    [close.year(), close.year() - 1].into_iter().find_map(|yr| {
+        let d = parse_date_flexible(raw, Some(yr))?;
+        let nd = NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()?;
+        (nd <= latest_allowed).then_some(d)
+    })
 }
 
 /// Word-boundary institution detector (never matches "chase" inside "purchase"!).

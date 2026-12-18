@@ -824,3 +824,30 @@ Total portfolio   $99\u{e07a},,\u{e093}55\u{e076}75
     );
     assert_eq!(forced_stmt.document_kind, "statement");
 }
+
+#[test]
+fn test_detect_year_is_deterministic_and_ignores_future_notices() {
+    // One mention of each year: the old HashMap tie-break picked either at random.
+    let text = "December 2026\nWe are making changes effective 02/01/2027.\n";
+    assert_eq!(detect_year_from_text_as_of(text, 2026), Some(2026));
+    // Ties among past years go to the later year.
+    assert_eq!(detect_year_from_text_as_of("2024 summary\n2025 statement\n", 2026), Some(2025));
+    // A document that only mentions a future year still gets one.
+    assert_eq!(detect_year_from_text_as_of("Tax year 2030\n", 2026), Some(2030));
+}
+
+#[test]
+fn test_resolve_statement_row_date_anchors_to_closing_date() {
+    let close = chrono::NaiveDate::from_ymd_opt(2026, 1, 25);
+    // December rows on a January statement belong to the prior year.
+    assert_eq!(resolve_statement_row_date("12/27", close, Some(2027)).as_deref(), Some("2025-12-27"));
+    assert_eq!(resolve_statement_row_date("Dec 27", close, Some(2027)).as_deref(), Some("2025-12-27"));
+    assert_eq!(resolve_statement_row_date("01/03", close, Some(2027)).as_deref(), Some("2026-01-03"));
+    // Explicit years are kept as written.
+    assert_eq!(resolve_statement_row_date("12/27/24", close, None).as_deref(), Some("2024-12-27"));
+    // Feb 29 resolves to the nearest leap year on or before closing.
+    let close_2029 = chrono::NaiveDate::from_ymd_opt(2029, 1, 10);
+    assert_eq!(resolve_statement_row_date("02/29", close_2029, None).as_deref(), Some("2028-02-29"));
+    // No closing date: fall back to the detected year.
+    assert_eq!(resolve_statement_row_date("11/05", None, Some(2026)).as_deref(), Some("2026-11-05"));
+}

@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use chrono::{Datelike, Utc};
 use regex::Regex;
 
 use crate::parsers::pdf::{
     detect_account_last_four, detect_year_from_text, extract_money_tokens,
     extract_period_end_date, first_date_after_label, first_money_after_label,
+    resolve_statement_row_date,
 };
 use crate::parsers::{
     compute_tx_dedup_hash, parse_date_flexible, parse_money_cents, ParsedDocument,
@@ -159,34 +159,6 @@ pub(super) fn parse_uwcu_statement(text: &str) -> ParsedDocument {
         csv_sample_rows: None,
         warnings: Vec::new(),
     }
-}
-
-/// Resolve an `MM/DD` billing-cycle date against the statement closing date so December
-/// transactions on a January statement resolve to the prior year (e.g. `12/27` on `2026-01-25` -> `2025-12-27`).
-fn resolve_billing_cycle_mmdd(
-    mmdd: &str,
-    closing_date: Option<chrono::NaiveDate>,
-    fallback_year: Option<i32>,
-) -> Option<String> {
-    let mut parts = mmdd.trim().split('/');
-    let mm: u32 = parts.next()?.parse().ok()?;
-    let dd: u32 = parts.next()?.parse().ok()?;
-    let mut yr = closing_date
-        .map(|d| d.year())
-        .or(fallback_year)
-        .unwrap_or_else(|| Utc::now().year());
-
-    if let Some(close_dt) = closing_date {
-        if let Some(cand) = chrono::NaiveDate::from_ymd_opt(yr, mm, dd) {
-            if cand > close_dt + chrono::Duration::days(15) {
-                yr -= 1;
-            }
-        } else if mm == 2 && dd == 29 && close_dt.month() <= 2 {
-            yr -= 1;
-        }
-    }
-
-    chrono::NaiveDate::from_ymd_opt(yr, mm, dd).map(|d| d.format("%Y-%m-%d").to_string())
 }
 
 /// Deterministic parser for American Express Credit/Charge Card PDF statements
@@ -394,10 +366,10 @@ pub(super) fn parse_uwcu_visa_statement(text: &str, filename: &str) -> ParsedDoc
         let Some(cap) = UWCU_VISA_TX_RE.captures(line) else {
             continue;
         };
-        let Some(tx_date) = resolve_billing_cycle_mmdd(&cap[1], closing_naive, year) else {
+        let Some(tx_date) = resolve_statement_row_date(&cap[1], closing_naive, year) else {
             continue;
         };
-        let post_date = resolve_billing_cycle_mmdd(&cap[2], closing_naive, year);
+        let post_date = resolve_statement_row_date(&cap[2], closing_naive, year);
         let ref_num = cap.get(3).map(|m| m.as_str().trim().to_string());
         let raw_desc = cap[4].trim().to_string();
         let Some(raw_pdf_amt) = parse_money_cents(&cap[5]) else {
