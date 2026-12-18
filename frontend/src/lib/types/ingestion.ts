@@ -217,6 +217,8 @@ export interface DocumentVaultItem {
   investment_statement_count?: number;
   w2_count: number;
   tax_return_count: number;
+  /** Parsed payload; only present for documents awaiting review (staged / error). */
+  staged_payload_json?: string | null;
 }
 
 export interface DocumentVaultKindStat {
@@ -245,6 +247,7 @@ export interface DocumentVaultResponse {
 }
 
 export interface DocumentVaultQueryParams {
+  /** Exact status, or `needs_review` for staged + error. */
   status?: string;
   kind?: string;
   account_id?: string;
@@ -252,12 +255,31 @@ export interface DocumentVaultQueryParams {
   search?: string;
   limit?: number;
   offset?: number;
+  sort?: 'date' | 'added' | 'file' | 'type' | 'status' | 'size' | 'account';
+  dir?: 'asc' | 'desc';
 }
 
 export interface UploadItemOutcome {
   filename: string;
   document: DocumentRecord | null;
   error: string | null;
+}
+
+export interface DeletedDocumentRecords {
+  transactions: number;
+  balance_snapshots: number;
+  paystubs: number;
+  bill_payments: number;
+  mortgage_statements: number;
+  investment_statements: number;
+  w2_forms: number;
+  tax_returns: number;
+  total: number;
+}
+
+export interface DeleteDocumentResponse {
+  ok: boolean;
+  deleted_records: DeletedDocumentRecords;
 }
 
 export interface CommitResult {

@@ -26,6 +26,7 @@ import type {
   CreateTokenResponse,
   CreateTransactionPayload,
   CreateW2Payload,
+  DeleteDocumentResponse,
   DiscoverBillsResponse,
   DocumentRecord,
   DocumentVaultQueryParams,
@@ -261,7 +262,16 @@ export const api = {
     }),
   discardDocument: (id: string) =>
     request<{ ok: boolean }>(`/inbox/${id}/discard`, { method: 'POST' }),
-  deleteDocument: (id: string) => request<{ ok: boolean }>(`/inbox/${id}`, { method: 'DELETE' }),
+  reimportDocument: (id: string) =>
+    request<{ document: DocumentRecord; deleted_records: { total: number } }>(
+      `/inbox/${id}/reimport`,
+      { method: 'POST' }
+    ),
+  deleteDocument: (id: string, opts?: { deleteRecords?: boolean }) =>
+    request<DeleteDocumentResponse>(
+      opts?.deleteRecords ? `/inbox/${id}?delete_records=true` : `/inbox/${id}`,
+      { method: 'DELETE' }
+    ),
 
   // Parser profiles
   listParserProfiles: () => request<ParserProfile[]>('/parsers'),
