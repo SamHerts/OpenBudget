@@ -2,6 +2,7 @@
 
 mod ai_assistant;
 mod auth_ledger;
+mod auth_security;
 mod bills;
 mod dashboard;
 mod documents_mortgages;
