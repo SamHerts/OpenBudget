@@ -320,10 +320,9 @@ pub(super) fn resolve_range(
         OverviewTimeframe::AllTime => {
             let bounds_ym: Option<(String, String)> = all_tx_bounds
                 .and_then(|(min_d, max_d)| {
-                    if min_d.len() >= 7 && max_d.len() >= 7 {
-                        Some((min_d[..7].to_string(), max_d[..7].to_string()))
-                    } else {
-                        None
+                    match (crate::date_util::ym_prefix(&min_d), crate::date_util::ym_prefix(&max_d)) {
+                        (Some(a), Some(b)) => Some((a.to_string(), b.to_string())),
+                        _ => None,
                     }
                 })
                 .or(all_snap_bounds);

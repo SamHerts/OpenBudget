@@ -35,8 +35,8 @@ impl NetWorthContext {
         let mut snaps_by_acct: HashMap<String, Vec<BalanceSnapshot>> = HashMap::new();
         let mut month_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for s in snapshots {
-            if s.snapshot_date.len() >= 7 {
-                month_set.insert(s.snapshot_date[..7].to_string());
+            if let Some(ym) = crate::date_util::ym_prefix(&s.snapshot_date) {
+                month_set.insert(ym.to_string());
             }
             snaps_by_acct.entry(s.account_id.clone()).or_default().push(s);
         }

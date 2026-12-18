@@ -676,7 +676,12 @@ async fn commit_balance_snapshot(
         .statement_date
         .clone()
         .or_else(|| payload.mortgage.as_ref().map(|m| m.statement_date.clone()))
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+        .unwrap_or_else(crate::date_util::today_str);
+    let snap_date = crate::date_util::normalize_iso_date(&snap_date).ok_or_else(|| {
+        AppError::BadRequest(format!(
+            "Invalid statement date '{snap_date}' for the balance snapshot. Expected YYYY-MM-DD."
+        ))
+    })?;
 
     sqlx::query(
         r#"

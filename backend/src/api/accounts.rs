@@ -1,7 +1,6 @@
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -258,6 +257,12 @@ async fn upsert_snapshot(
     Path(id): Path<String>,
     Json(req): Json<UpsertSnapshotRequest>,
 ) -> AppResult<Json<BalanceSnapshot>> {
+    let snapshot_date = crate::date_util::normalize_iso_date(&req.snapshot_date).ok_or_else(|| {
+        AppError::BadRequest(format!(
+            "Invalid snapshot_date '{}'. Expected YYYY-MM-DD.",
+            req.snapshot_date
+        ))
+    })?;
     let snap_id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"
@@ -270,7 +275,7 @@ async fn upsert_snapshot(
     )
     .bind(&snap_id)
     .bind(&id)
-    .bind(&req.snapshot_date)
+    .bind(&snapshot_date)
     .bind(req.balance_cents)
     .bind(&req.notes)
     .execute(&state.pool)
@@ -298,7 +303,7 @@ async fn upsert_snapshot(
         "SELECT * FROM balance_snapshots WHERE account_id = ?1 AND snapshot_date = ?2",
     )
     .bind(&id)
-    .bind(&req.snapshot_date)
+    .bind(&snapshot_date)
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(snap))
@@ -323,9 +328,12 @@ async fn bulk_balance_check_in(
     AuthUser(_): AuthUser,
     Json(req): Json<BulkCheckInRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let date = req
-        .snapshot_date
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+    let date = match req.snapshot_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => crate::date_util::normalize_iso_date(raw).ok_or_else(|| {
+            AppError::BadRequest(format!("Invalid snapshot_date '{raw}'. Expected YYYY-MM-DD."))
+        })?,
+        None => crate::date_util::today_str(),
+    };
     let mut tx = state.pool.begin().await?;
 
     for entry in &req.entries {

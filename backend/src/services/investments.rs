@@ -10,7 +10,7 @@ use crate::db::models::{
     Account, BalanceSnapshot, DocumentRecord, InvestmentHolding, InvestmentProjectionSettings,
     InvestmentStatement, Paystub,
 };
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::parsers::pdf::{classify_holding_asset_class, extract_pdf_layout_text, parse_pdf_text};
 use crate::parsers::StagedInvestmentStatement;
 
@@ -80,6 +80,14 @@ pub async fn upsert_investment_statement_tx(
     stmt: &StagedInvestmentStatement,
     notes: &str,
 ) -> AppResult<(String, usize)> {
+    if crate::date_util::normalize_iso_date(&stmt.statement_date).as_deref()
+        != Some(stmt.statement_date.as_str())
+    {
+        return Err(AppError::BadRequest(format!(
+            "Invalid investment statement_date '{}'. Expected YYYY-MM-DD.",
+            stmt.statement_date
+        )));
+    }
     let existing: Option<(String,)> = sqlx::query_as(
         "SELECT id FROM investment_statements WHERE account_id = ?1 AND statement_date = ?2",
     )
@@ -1645,8 +1653,8 @@ fn build_performance_history(
     let mut monthly_bal: HashMap<&str, BTreeMap<String, (String, i64)>> = HashMap::new();
 
     for snap in snapshots {
-        if snap.snapshot_date.len() >= 7 {
-            let ym = snap.snapshot_date[..7].to_string();
+        if let Some(ym) = crate::date_util::ym_prefix(&snap.snapshot_date) {
+            let ym = ym.to_string();
             months.insert(ym.clone());
             let entry = monthly_bal
                 .entry(snap.account_id.as_str())
@@ -1662,8 +1670,8 @@ fn build_performance_history(
     // Statements override/supplement monthly balances and contribute period flows
     let mut flows_by_month: HashMap<String, (i64, i64, i64, i64, i64)> = HashMap::new();
     for s in statements {
-        if s.statement_date.len() >= 7 {
-            let ym = s.statement_date[..7].to_string();
+        if let Some(ym) = crate::date_util::ym_prefix(&s.statement_date) {
+            let ym = ym.to_string();
             months.insert(ym.clone());
             let entry = monthly_bal
                 .entry(s.account_id.as_str())

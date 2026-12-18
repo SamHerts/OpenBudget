@@ -366,7 +366,8 @@ pub fn parse_date_flexible(raw: &str, default_year: Option<i32>) -> Option<Strin
 
     // Strip trailing time/timezone if ISO or OFX format
     let date_token = if s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
-        &s[..10]
+        // `get` avoids a panic when byte 10 falls inside a multibyte character.
+        s.get(..10).unwrap_or(s)
     } else {
         s
     };
