@@ -1,4 +1,5 @@
 mod bills;
+pub mod cashflow;
 mod net_worth;
 mod overview;
 mod timeframes;

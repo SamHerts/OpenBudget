@@ -11,6 +11,7 @@ use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
 use crate::db::models::Category;
 use crate::error::{AppError, AppResult};
+use crate::services::analytics::cashflow::{CATEGORY_JOIN, IS_SPENDING, SPENDING_CENTS};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -344,29 +345,31 @@ pub async fn compute_budget_suggestions_as_of(
     .fetch_all(pool)
     .await?;
 
-    // 2. Load per-(category_id, month) outflow totals inside the evaluated window.
+    // 2. Load per-(category_id, month) net spending (outflows minus refunds) inside the
+    //    evaluated window, using the same rule as the Overview.
     let mut spend_by_cat_month: HashMap<(String, String), i64> = HashMap::new();
     if let (Some(start_ym), Some(end_ym)) = (&window_start_month, &window_end_month) {
-        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(&format!(
             r#"
-            SELECT category_id, substr(tx_date, 1, 7) AS ym, COALESCE(SUM(-amount_cents), 0)
-            FROM transactions
-            WHERE category_id IS NOT NULL
-              AND amount_cents < 0
-              AND is_transfer = 0
-              AND is_excluded = 0
-              AND substr(tx_date, 1, 7) >= ?1
-              AND substr(tx_date, 1, 7) <= ?2
-            GROUP BY category_id, ym
-            "#,
-        )
+            SELECT t.category_id, substr(t.tx_date, 1, 7) AS ym, COALESCE(SUM({SPENDING_CENTS}), 0)
+            FROM transactions t
+            {CATEGORY_JOIN}
+            WHERE t.category_id IS NOT NULL
+              AND {IS_SPENDING}
+              AND t.is_transfer = 0
+              AND t.is_excluded = 0
+              AND substr(t.tx_date, 1, 7) >= ?1
+              AND substr(t.tx_date, 1, 7) <= ?2
+            GROUP BY t.category_id, ym
+            "#
+        ))
         .bind(start_ym)
         .bind(end_ym)
         .fetch_all(pool)
         .await?;
 
         for (cid, ym, amt) in rows {
-            spend_by_cat_month.insert((cid, ym), amt);
+            spend_by_cat_month.insert((cid, ym), amt.max(0));
         }
     }
 

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
+use crate::services::analytics::cashflow::{CATEGORY_JOIN, INCOME_CENTS, SPENDING_CENTS};
 use crate::db::models::{Category, TransactionExpanded};
 use crate::error::{AppError, AppResult};
 use crate::rules::{
@@ -305,10 +306,11 @@ async fn transactions_summary(
         r#"
         SELECT
             substr(t.tx_date, 1, 7) AS month,
-            COALESCE(SUM(CASE WHEN t.amount_cents > 0 AND t.is_transfer = 0 THEN t.amount_cents ELSE 0 END), 0) AS income_cents,
-            COALESCE(SUM(CASE WHEN t.amount_cents < 0 AND t.is_transfer = 0 THEN -t.amount_cents ELSE 0 END), 0) AS spending_cents,
+            COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {INCOME_CENTS} ELSE 0 END), 0) AS income_cents,
+            COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {SPENDING_CENTS} ELSE 0 END), 0) AS spending_cents,
             COUNT(*) AS cnt
         FROM transactions t
+        {CATEGORY_JOIN}
         {TX_FILTER_WHERE}
         GROUP BY substr(t.tx_date, 1, 7)
         ORDER BY month ASC
@@ -335,11 +337,11 @@ async fn transactions_summary(
             t.category_id,
             COALESCE(c.name, 'Uncategorized') AS category_name,
             COALESCE(c.color, '#64748b') AS color,
-            COALESCE(SUM(CASE WHEN t.amount_cents < 0 AND t.is_transfer = 0 THEN -t.amount_cents ELSE 0 END), 0) AS spent_cents,
-            COALESCE(SUM(CASE WHEN t.amount_cents > 0 AND t.is_transfer = 0 THEN t.amount_cents ELSE 0 END), 0) AS income_cents,
+            COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {SPENDING_CENTS} ELSE 0 END), 0) AS spent_cents,
+            COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {INCOME_CENTS} ELSE 0 END), 0) AS income_cents,
             COUNT(*) AS cnt
         FROM transactions t
-        LEFT JOIN categories c ON c.id = t.category_id
+        {CATEGORY_JOIN}
         {TX_FILTER_WHERE}
         GROUP BY t.category_id, COALESCE(c.name, 'Uncategorized'), COALESCE(c.color, '#64748b')
         ORDER BY spent_cents DESC, income_cents DESC
@@ -371,10 +373,11 @@ async fn transactions_summary(
         r#"
         SELECT
             t.merchant,
-            COALESCE(SUM(CASE WHEN t.amount_cents < 0 AND t.is_transfer = 0 THEN -t.amount_cents ELSE 0 END), 0) AS spent_cents,
-            COALESCE(SUM(CASE WHEN t.amount_cents > 0 AND t.is_transfer = 0 THEN t.amount_cents ELSE 0 END), 0) AS income_cents,
+            COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {SPENDING_CENTS} ELSE 0 END), 0) AS spent_cents,
+            COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {INCOME_CENTS} ELSE 0 END), 0) AS income_cents,
             COUNT(*) AS cnt
         FROM transactions t
+        {CATEGORY_JOIN}
         {TX_FILTER_WHERE}
         GROUP BY t.merchant
         ORDER BY spent_cents DESC, income_cents DESC

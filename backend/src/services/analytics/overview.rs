@@ -4,6 +4,9 @@ use sqlx::SqlitePool;
 
 use crate::error::AppResult;
 use crate::services::analytics::bills::compute_bills_for_month;
+use crate::services::analytics::cashflow::{
+    CATEGORY_JOIN, INCOME_CENTS, IS_SPENDING, SPENDING_CENTS,
+};
 use crate::services::analytics::net_worth::NetWorthContext;
 use crate::services::analytics::timeframes::{
     build_timeframe_summaries, enumerate_months, month_span_inclusive, parse_ym, resolve_range,
@@ -28,20 +31,22 @@ pub async fn compute_dashboard_overview(
     };
 
     // 1. Load all-time monthly aggregates in a single fast SQL query (powers trends, All-Time bounds, & timeframe comparison table)
-    let monthly_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+    let monthly_sql = format!(
         r#"
         SELECT
-            substr(tx_date, 1, 7) AS ym,
-            COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0),
+            substr(t.tx_date, 1, 7) AS ym,
+            COALESCE(SUM({INCOME_CENTS}), 0),
+            COALESCE(SUM({SPENDING_CENTS}), 0),
             COUNT(*)
-        FROM transactions
-        WHERE is_transfer = 0
-          AND is_excluded = 0
+        FROM transactions t
+        {CATEGORY_JOIN}
+        WHERE t.is_transfer = 0
+          AND t.is_excluded = 0
         GROUP BY ym
         ORDER BY ym ASC
-        "#,
-    )
+        "#
+    );
+    let monthly_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(&monthly_sql)
     .fetch_all(pool)
     .await?;
 
@@ -75,20 +80,21 @@ pub async fn compute_dashboard_overview(
 
     // 2. Period totals & active month count
     let (income_cents, spending_cents, transaction_count, active_month_count): (i64, i64, i64, i64) =
-        sqlx::query_as(
+        sqlx::query_as(&format!(
             r#"
             SELECT
-                COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0),
+                COALESCE(SUM({INCOME_CENTS}), 0),
+                COALESCE(SUM({SPENDING_CENTS}), 0),
                 COUNT(*),
-                COUNT(DISTINCT substr(tx_date, 1, 7))
-            FROM transactions
-            WHERE tx_date >= ?1
-              AND tx_date <= ?2
-              AND is_transfer = 0
-              AND is_excluded = 0
-            "#,
-        )
+                COUNT(DISTINCT substr(t.tx_date, 1, 7))
+            FROM transactions t
+            {CATEGORY_JOIN}
+            WHERE t.tx_date >= ?1
+              AND t.tx_date <= ?2
+              AND t.is_transfer = 0
+              AND t.is_excluded = 0
+            "#
+        ))
         .bind(&start_str)
         .bind(&end_str)
         .fetch_one(pool)
@@ -100,18 +106,19 @@ pub async fn compute_dashboard_overview(
         if let Some((prev_start, prev_end, comp_label)) = &resolved.prev_range {
             let ps = prev_start.format("%Y-%m-%d").to_string();
             let pe = prev_end.format("%Y-%m-%d").to_string();
-            let (pi, ps_cents): (i64, i64) = sqlx::query_as(
+            let (pi, ps_cents): (i64, i64) = sqlx::query_as(&format!(
                 r#"
                 SELECT
-                    COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
-                FROM transactions
-                WHERE tx_date >= ?1
-                  AND tx_date <= ?2
-                  AND is_transfer = 0
-                  AND is_excluded = 0
-                "#,
-            )
+                    COALESCE(SUM({INCOME_CENTS}), 0),
+                    COALESCE(SUM({SPENDING_CENTS}), 0)
+                FROM transactions t
+                {CATEGORY_JOIN}
+                WHERE t.tx_date >= ?1
+                  AND t.tx_date <= ?2
+                  AND t.is_transfer = 0
+                  AND t.is_excluded = 0
+                "#
+            ))
             .bind(&ps)
             .bind(&pe)
             .fetch_one(pool)
@@ -159,26 +166,29 @@ pub async fn compute_dashboard_overview(
 
     // 4. Spending by category over selected range
     type CatSpendRow = (Option<String>, String, String, Option<i64>, i64, i64);
-    let cat_rows: Vec<CatSpendRow> = sqlx::query_as(
+    // Refunds net against their category; a category whose refunds exceed its charges
+    // in the range is left out of the breakdown (it still reduces total spending).
+    let cat_rows: Vec<CatSpendRow> = sqlx::query_as(&format!(
         r#"
         SELECT
             c.id,
             COALESCE(c.name, 'Uncategorized') AS cname,
             COALESCE(c.color, '#71717a') AS ccolor,
             c.monthly_budget_cents,
-            COALESCE(SUM(-t.amount_cents), 0) AS spent,
+            COALESCE(SUM({SPENDING_CENTS}), 0) AS spent,
             COUNT(*) AS cnt
         FROM transactions t
-        LEFT JOIN categories c ON c.id = t.category_id
+        {CATEGORY_JOIN}
         WHERE t.tx_date >= ?1
           AND t.tx_date <= ?2
-          AND t.amount_cents < 0
+          AND {IS_SPENDING}
           AND t.is_transfer = 0
           AND t.is_excluded = 0
         GROUP BY c.id, cname, ccolor, c.monthly_budget_cents
+        HAVING spent > 0
         ORDER BY spent DESC
-        "#,
-    )
+        "#
+    ))
     .bind(&start_str)
     .bind(&end_str)
     .fetch_all(pool)
@@ -211,20 +221,22 @@ pub async fn compute_dashboard_overview(
         .collect();
 
     // 5. Top merchants over selected range
-    let merchant_rows: Vec<(String, i64, i64)> = sqlx::query_as(
+    let merchant_rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
         r#"
-        SELECT merchant, COALESCE(SUM(-amount_cents), 0) AS spent, COUNT(*) AS cnt
-        FROM transactions
-        WHERE tx_date >= ?1
-          AND tx_date <= ?2
-          AND amount_cents < 0
-          AND is_transfer = 0
-          AND is_excluded = 0
-        GROUP BY merchant
+        SELECT t.merchant, COALESCE(SUM({SPENDING_CENTS}), 0) AS spent, COUNT(*) AS cnt
+        FROM transactions t
+        {CATEGORY_JOIN}
+        WHERE t.tx_date >= ?1
+          AND t.tx_date <= ?2
+          AND {IS_SPENDING}
+          AND t.is_transfer = 0
+          AND t.is_excluded = 0
+        GROUP BY t.merchant
+        HAVING spent > 0
         ORDER BY spent DESC
         LIMIT 8
-        "#,
-    )
+        "#
+    ))
     .bind(&start_str)
     .bind(&end_str)
     .fetch_all(pool)
@@ -256,21 +268,22 @@ pub async fn compute_dashboard_overview(
 
     let custom_month_map: Option<HashMap<String, (i64, i64)>> =
         if resolved.timeframe == OverviewTimeframe::Custom && !resolved.is_full_calendar_months {
-            let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            let rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
                 r#"
                 SELECT
-                    substr(tx_date, 1, 7) AS ym,
-                    COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
-                FROM transactions
-                WHERE tx_date >= ?1
-                  AND tx_date <= ?2
-                  AND is_transfer = 0
-                  AND is_excluded = 0
+                    substr(t.tx_date, 1, 7) AS ym,
+                    COALESCE(SUM({INCOME_CENTS}), 0),
+                    COALESCE(SUM({SPENDING_CENTS}), 0)
+                FROM transactions t
+                {CATEGORY_JOIN}
+                WHERE t.tx_date >= ?1
+                  AND t.tx_date <= ?2
+                  AND t.is_transfer = 0
+                  AND t.is_excluded = 0
                 GROUP BY ym
                 ORDER BY ym ASC
-                "#,
-            )
+                "#
+            ))
             .bind(&start_str)
             .bind(&end_str)
             .fetch_all(pool)
