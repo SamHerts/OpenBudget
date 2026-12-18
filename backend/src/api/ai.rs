@@ -206,7 +206,7 @@ async fn assist_parse_document(
     })?;
 
     let mut parsed = assist_parse_document_text(&state, extracted).await?;
-    enrich_parsed_document(&state.pool, &mut parsed, doc.account_id.as_deref()).await?;
+    enrich_parsed_document(&state.pool, &mut parsed, doc.account_id.as_deref(), None).await?;
 
     let staged_json =
         serde_json::to_string(&parsed).map_err(|e| AppError::Internal(e.into()))?;

@@ -139,7 +139,7 @@ pub async fn ingest_file_bytes(
         None => auto_match_account(pool, &parsed).await?,
     };
 
-    enrich_parsed_document(pool, &mut parsed, resolved_account_id.as_deref()).await?;
+    enrich_parsed_document(pool, &mut parsed, resolved_account_id.as_deref(), None).await?;
 
     let staged_payload_json = serde_json::to_string(&parsed)
         .map_err(|e| AppError::Internal(e.into()))?;
@@ -273,10 +273,15 @@ async fn auto_match_account(
     Ok(None)
 }
 
+/// Categorize staged rows and flag duplicates of existing ledger rows.
+///
+/// `exclude_document_id` leaves that document's own rows out of duplicate detection, so a
+/// reimport (which replaces those rows) doesn't flag every row as a duplicate of itself.
 pub async fn enrich_parsed_document(
     pool: &SqlitePool,
     parsed: &mut ParsedDocument,
     account_id: Option<&str>,
+    exclude_document_id: Option<&str>,
 ) -> AppResult<()> {
     let compiled_rules = load_compiled_rules(pool).await?;
     let merchant_memory = train_memory_with_notes(pool).await?;
@@ -297,9 +302,11 @@ pub async fn enrich_parsed_document(
     let mut existing_ext_ids: HashSet<String> = HashSet::new();
     if let Some(acct_id) = account_id {
         let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT dedup_hash, external_tx_id FROM transactions WHERE account_id = ?1",
+            "SELECT dedup_hash, external_tx_id FROM transactions \
+             WHERE account_id = ?1 AND (?2 IS NULL OR document_id IS NOT ?2)",
         )
         .bind(acct_id)
+        .bind(exclude_document_id)
         .fetch_all(pool)
         .await?;
         for (dh, ext) in rows {
@@ -385,18 +392,22 @@ pub struct ReparseRequest {
     pub account_id: Option<String>,
 }
 
-pub async fn reparse_document(
+/// Result of re-running the parsers on an archived document, not yet written to the DB.
+pub struct ReparsedPayload {
+    parsed: ParsedDocument,
+    account_id: Option<String>,
+    redacted_text: Option<String>,
+}
+
+/// Re-run the parsers on a document's archived file and enrich the result. Writes nothing
+/// except an optional saved CSV profile, so a failure leaves the document untouched.
+pub async fn reparse_payload(
     pool: &SqlitePool,
     config: &AppConfig,
-    doc_id: &str,
+    doc: &DocumentRecord,
     req: ReparseRequest,
-) -> AppResult<DocumentRecord> {
-    let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
-        .bind(doc_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
-
+    exclude_own_rows_from_dedup: bool,
+) -> AppResult<ReparsedPayload> {
     let abs_path = config.archive_dir().join(&doc.stored_path);
 
     if let (Some(profile_name), Some(csv_cfg)) = (&req.save_profile_name, &req.csv_config)
@@ -450,41 +461,72 @@ pub async fn reparse_document(
     .map_err(AppError::Internal)?;
 
     let mut parsed = out.parsed;
-    let acct_id = match req.account_id {
+    let account_id = match req.account_id {
         Some(id) => Some(id),
         None => auto_match_account(pool, &parsed).await?,
     };
-    enrich_parsed_document(pool, &mut parsed, acct_id.as_deref()).await?;
+    let exclude = exclude_own_rows_from_dedup.then_some(doc.id.as_str());
+    enrich_parsed_document(pool, &mut parsed, account_id.as_deref(), exclude).await?;
 
+    Ok(ReparsedPayload {
+        parsed,
+        account_id,
+        redacted_text: out.extracted_text.map(|t| redact_sensitive_pii(&t)),
+    })
+}
+
+/// Store a re-parsed payload and put the document back into staging.
+pub async fn write_reparsed_payload(
+    conn: &mut sqlx::SqliteConnection,
+    doc_id: &str,
+    payload: &ReparsedPayload,
+) -> AppResult<()> {
+    let parsed = &payload.parsed;
     let staged_json =
-        serde_json::to_string(&parsed).map_err(|e| AppError::Internal(e.into()))?;
+        serde_json::to_string(parsed).map_err(|e| AppError::Internal(e.into()))?;
     let warnings_json =
         serde_json::to_string(&parsed.warnings).map_err(|e| AppError::Internal(e.into()))?;
-
-    let redacted_text = out.extracted_text.map(|t| redact_sensitive_pii(&t));
     sqlx::query(
         r#"
         UPDATE documents
         SET document_kind = ?1, parser_used = ?2, account_id = ?3, status = 'staged',
             extracted_text = ?4, staged_payload_json = ?5, warnings_json = ?6,
-            error_message = NULL, statement_date = ?7
+            error_message = NULL, statement_date = ?7, committed_at = NULL
         WHERE id = ?8
         "#,
     )
     .bind(&parsed.document_kind)
     .bind(&parsed.parser_used)
-    .bind(&acct_id)
-    .bind(&redacted_text)
+    .bind(&payload.account_id)
+    .bind(&payload.redacted_text)
     .bind(&staged_json)
     .bind(&warnings_json)
     .bind(&parsed.statement_date)
     .bind(doc_id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+pub async fn reparse_document(
+    pool: &SqlitePool,
+    config: &AppConfig,
+    doc_id: &str,
+    req: ReparseRequest,
+) -> AppResult<DocumentRecord> {
+    let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(doc_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+
+    let payload = reparse_payload(pool, config, &doc, req, false).await?;
+    let mut conn = pool.acquire().await?;
+    write_reparsed_payload(&mut conn, doc_id, &payload).await?;
 
     let updated = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
         .bind(doc_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
     Ok(updated)
 }

@@ -9,8 +9,8 @@ use crate::auth::AuthUser;
 use crate::db::models::DocumentRecord;
 use crate::error::{AppError, AppResult};
 use crate::services::ingestion::{
-    commit_document, ingest_file_bytes, reparse_all_staged, reparse_document,
-    CommitDocumentRequest, CommitResult, ReparseRequest,
+    commit_document, ingest_file_bytes, reparse_all_staged, reparse_document, reparse_payload,
+    write_reparsed_payload, CommitDocumentRequest, CommitResult, ReparseRequest,
 };
 use crate::watcher::scan_inbox_once;
 use crate::AppState;
@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/{id}/file", get(serve_document_file))
         .route("/{id}/reparse", post(reparse_handler))
+        .route("/{id}/reimport", post(reimport_handler))
         .route("/{id}/commit", post(commit_handler))
         .route("/{id}/discard", post(discard_document))
 }
@@ -518,6 +519,54 @@ async fn reparse_handler(
 ) -> AppResult<Json<DocumentRecord>> {
     let updated = reparse_document(&state.pool, &state.config, &id, req).await?;
     Ok(Json(updated))
+}
+
+/// Reimport a committed document: remove the records it created, then re-parse the stored
+/// file and return it to staging for review and re-commit.
+async fn reimport_handler(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+    if !state.config.archive_dir().join(&doc.stored_path).exists() {
+        return Err(AppError::BadRequest(
+            "Original file is missing from the archive; cannot reimport".to_string(),
+        ));
+    }
+
+    // Parse first: if the file no longer parses, nothing has been deleted yet. The
+    // document's own rows are left out of duplicate detection since they get replaced.
+    let payload = reparse_payload(
+        &state.pool,
+        &state.config,
+        &doc,
+        ReparseRequest {
+            csv_config: None,
+            save_profile_name: None,
+            institution: None,
+            forced_document_kind: None,
+            account_id: doc.account_id.clone(),
+        },
+        true,
+    )
+    .await?;
+
+    // Swap old records for the new staged payload atomically.
+    let mut tx = state.pool.begin().await?;
+    let deleted = delete_document_records(&mut tx, &id).await?;
+    write_reparsed_payload(&mut tx, &id, &payload).await?;
+    tx.commit().await?;
+
+    let document = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(serde_json::json!({ "document": document, "deleted_records": deleted })))
 }
 
 async fn commit_handler(
