@@ -68,6 +68,34 @@ struct DocumentVaultQuery {
     search: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+    /// One of: date (default), added, file, type, status, size, account.
+    sort: Option<String>,
+    /// `asc` or `desc` (default depends on the sort column).
+    dir: Option<String>,
+}
+
+fn vault_order_by(sort: Option<&str>, dir: Option<&str>) -> String {
+    let (col, default_desc) = match sort.unwrap_or("date") {
+        "added" => ("d.created_at", true),
+        "file" => ("LOWER(d.original_filename)", false),
+        "type" => ("d.document_kind", false),
+        "status" => ("d.status", false),
+        "size" => ("d.file_size_bytes", true),
+        "account" => ("LOWER(COALESCE(a.name, ''))", false),
+        _ => (
+            "COALESCE(d.statement_date, substr(d.created_at, 1, 10))",
+            true,
+        ),
+    };
+    let desc = match dir {
+        Some("asc") => false,
+        Some("desc") => true,
+        _ => default_desc,
+    };
+    format!(
+        "{col} {}, d.created_at DESC",
+        if desc { "DESC" } else { "ASC" }
+    )
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -146,7 +174,8 @@ async fn list_vault_documents(
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
 
-    let items = sqlx::query_as::<_, DocumentVaultItem>(
+    let order_by = vault_order_by(q.sort.as_deref(), q.dir.as_deref());
+    let items_sql = format!(
         r#"
         SELECT
             d.id,
@@ -186,10 +215,11 @@ async fn list_vault_documents(
               OR COALESCE(a.name, '') LIKE ?5
               OR COALESCE(d.extracted_text, '') LIKE ?5
           )
-        ORDER BY COALESCE(d.statement_date, substr(d.created_at, 1, 10)) DESC, d.created_at DESC
+        ORDER BY {order_by}
         LIMIT ?6 OFFSET ?7
-        "#,
-    )
+        "#
+    );
+    let items = sqlx::query_as::<_, DocumentVaultItem>(&items_sql)
     .bind(&status)
     .bind(&kind)
     .bind(&account_id)
