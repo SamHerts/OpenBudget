@@ -17,6 +17,9 @@ services:
       # Set to true when accessed via HTTPS at https://budget.example.com
       HOMEBUDGET_COOKIE_SECURE: "true"
       HOMEBUDGET_WATCH_INTERVAL_SECS: "5"
+      # Local time zone for "today" / "this month" (bill due dates, paid dates, check-ins).
+      # Without it the container runs on UTC and dates flip to tomorrow in US evenings.
+      TZ: "America/New_York"
       RUST_LOG: homebudget=info,tower_http=info
       # Optional AI Assistant & Analysis (disabled by default for 100% deterministic local mode)
       # AI_PROVIDER: "openai_compatible" # disabled | openai_compatible | gemini

@@ -18,7 +18,7 @@ RUN cargo build --release
 # Stage 3: Lean runtime image for Synology DS920+ (x86_64)
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates poppler-utils curl \
+    && apt-get install -y --no-install-recommends ca-certificates poppler-utils curl tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 1000 homebudget
 

@@ -191,6 +191,7 @@ HomeBudget loads `.env` automatically via `dotenvy` if present in the working di
 | `HOMEBUDGET_FRONTEND_DIR` | `./frontend/dist` | Path to compiled React SPA (if `index.html` exists, served as SPA fallback) |
 | `HOMEBUDGET_COOKIE_SECURE` | `false` | Sets `Secure` flag on session cookies. **Use `false` for local HTTP, `true` behind HTTPS reverse proxies** |
 | `HOMEBUDGET_WATCH_INTERVAL_SECS` | `5` | Polling interval (seconds) for the watched `<DATA_DIR>/inbox` folder |
+| `TZ` | system (UTC in Docker) | IANA time zone (e.g. `America/New_York`) used for "today" / "this month": bill due & paid dates, balance check-ins, default months |
 | `AI_PROVIDER` | *(auto / disabled)* | Optional explicit AI provider: `disabled`, `openai_compatible`, or `gemini` (Settings UI overrides env) |
 | `OPENAI_BASE_URL` | *(unset)* | Base URL for local or remote OpenAI-compatible inference (e.g., `http://localhost:11434/v1` for Ollama) |
 | `OPENAI_MODEL` | *(unset / `auto`)* | Optional model name for OpenAI-compatible inference; auto-discovered from `/models` when unset |
