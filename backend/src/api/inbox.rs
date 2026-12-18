@@ -5,7 +5,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
 use crate::db::models::DocumentRecord;
 use crate::error::{AppError, AppResult};
@@ -543,25 +542,153 @@ async fn discard_document(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+#[derive(Deserialize, Default)]
+struct DeleteDocumentQuery {
+    #[serde(default)]
+    delete_records: bool,
+}
+
+#[derive(Serialize, Default)]
+struct DeletedDocumentRecords {
+    transactions: u64,
+    balance_snapshots: u64,
+    paystubs: u64,
+    bill_payments: u64,
+    mortgage_statements: u64,
+    investment_statements: u64,
+    w2_forms: u64,
+    tax_returns: u64,
+    total: u64,
+}
+
+#[derive(Serialize)]
+struct DeleteDocumentResponse {
+    ok: bool,
+    deleted_records: DeletedDocumentRecords,
+}
+
+async fn delete_document_records(
+    tx: &mut sqlx::SqliteConnection,
+    id: &str,
+) -> AppResult<DeletedDocumentRecords> {
+    let mut deleted = DeletedDocumentRecords::default();
+    let affected_snapshot_accounts: Vec<(String,)> = sqlx::query_as(
+        "SELECT DISTINCT account_id FROM balance_snapshots WHERE document_id = ?1",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    deleted.transactions = sqlx::query("DELETE FROM transactions WHERE document_id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    deleted.balance_snapshots =
+        sqlx::query("DELETE FROM balance_snapshots WHERE document_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    deleted.paystubs = sqlx::query("DELETE FROM paystubs WHERE document_id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    deleted.bill_payments = sqlx::query("DELETE FROM bill_payments WHERE document_id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    deleted.mortgage_statements =
+        sqlx::query("DELETE FROM mortgage_statements WHERE document_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    // investment_holdings cascade via statement_id ON DELETE CASCADE
+    deleted.investment_statements =
+        sqlx::query("DELETE FROM investment_statements WHERE document_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    deleted.w2_forms = sqlx::query("DELETE FROM w2_forms WHERE document_id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    deleted.tax_returns = sqlx::query("DELETE FROM tax_returns WHERE document_id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+    deleted.total = deleted.transactions
+        + deleted.balance_snapshots
+        + deleted.paystubs
+        + deleted.bill_payments
+        + deleted.mortgage_statements
+        + deleted.investment_statements
+        + deleted.w2_forms
+        + deleted.tax_returns;
+
+    // Keep account balances synced to the newest remaining snapshot if any snapshot was deleted
+    for (acct_id,) in affected_snapshot_accounts {
+        let latest: Option<(String, i64)> = sqlx::query_as(
+            "SELECT snapshot_date, balance_cents FROM balance_snapshots WHERE account_id = ?1 ORDER BY snapshot_date DESC LIMIT 1",
+        )
+        .bind(&acct_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((snap_date, bal)) = latest {
+            sqlx::query(
+                "UPDATE accounts SET current_balance_cents = ?1, balance_updated_at = ?2, updated_at = datetime('now') WHERE id = ?3",
+            )
+            .bind(bal)
+            .bind(&snap_date)
+            .bind(&acct_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    Ok(deleted)
+}
+
 async fn delete_document(
     State(state): State<AppState>,
     AuthUser(_): AuthUser,
     Path(id): Path<String>,
-) -> AppResult<Json<serde_json::Value>> {
+    Query(q): Query<DeleteDocumentQuery>,
+) -> AppResult<Json<DeleteDocumentResponse>> {
     let doc = sqlx::query_as::<_, DocumentRecord>("SELECT * FROM documents WHERE id = ?1")
         .bind(&id)
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
 
+    let mut tx = state.pool.begin().await?;
+    let mut deleted = DeletedDocumentRecords::default();
+
+    if q.delete_records {
+        deleted = delete_document_records(&mut tx, &id).await?;
+    }
+
+    let doc_res = sqlx::query("DELETE FROM documents WHERE id = ?1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    if doc_res.rows_affected() == 0 {
+        return Err(AppError::NotFound("Document not found".to_string()));
+    }
+
+    tx.commit().await?;
+
     let abs = state.config.archive_dir().join(&doc.stored_path);
     let _ = tokio::fs::remove_file(abs).await;
 
-    delete_row_or_not_found(
-        &state.pool,
-        "DELETE FROM documents WHERE id = ?1",
-        &id,
-        "Document not found",
-    )
-    .await
+    Ok(Json(DeleteDocumentResponse {
+        ok: true,
+        deleted_records: deleted,
+    }))
 }
