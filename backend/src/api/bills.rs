@@ -11,6 +11,10 @@ use crate::error::{AppError, AppResult};
 use crate::services::analytics::{
     compute_bills_for_month, default_current_month, occurrence_due_date_for_month, BillStatusItem,
 };
+use crate::services::bill_patterns::{
+    default_bill_pattern, literal_pattern_to_regex, validate_bill_match_type,
+    validate_bill_pattern,
+};
 use crate::services::bills_discovery::{
     discover_recurring_bills, dismiss_fingerprint, reset_dismissed_fingerprints,
     DiscoverBillsResponse,
@@ -82,6 +86,8 @@ struct CreateBillRequest {
     name: String,
     #[serde(default)]
     vendor_pattern: String,
+    #[serde(default = "default_match_type")]
+    vendor_match_type: String,
     category_id: Option<String>,
     account_id: Option<String>,
     expected_amount_cents: i64,
@@ -103,6 +109,9 @@ struct CreateBillRequest {
     anchor_date: Option<String>,
 }
 
+fn default_match_type() -> String {
+    "contains".to_string()
+}
 fn default_freq() -> String {
     "monthly".to_string()
 }
@@ -120,25 +129,28 @@ async fn insert_bill(
     let id = Uuid::new_v4().to_string();
     let frequency = validate_frequency(&req.frequency)?;
     let anchor = normalize_anchor(req.anchor_date.as_deref())?;
+    let match_type = validate_bill_match_type(&req.vendor_match_type)?;
     let vendor_pat = if req.vendor_pattern.trim().is_empty() {
-        req.name.trim().to_string()
+        default_bill_pattern(&match_type, &req.name)
     } else {
         req.vendor_pattern.trim().to_string()
     };
+    validate_bill_pattern(&match_type, &vendor_pat)?;
 
     sqlx::query(
         r#"
         INSERT INTO recurring_bills (
-            id, name, vendor_pattern, category_id, account_id,
+            id, name, vendor_pattern, vendor_match_type, category_id, account_id,
             expected_amount_cents, offset_cents, offset_pattern, offset_label,
             frequency, due_day, autopay, notes, anchor_date
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         "#,
     )
     .bind(&id)
     .bind(req.name.trim())
     .bind(&vendor_pat)
+    .bind(&match_type)
     .bind(&req.category_id)
     .bind(&req.account_id)
     .bind(req.expected_amount_cents)
@@ -177,6 +189,7 @@ async fn create_bill(
 struct UpdateBillRequest {
     name: Option<String>,
     vendor_pattern: Option<String>,
+    vendor_match_type: Option<String>,
     #[serde(default, deserialize_with = "crate::api::deserialize_double_option")]
     category_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::api::deserialize_double_option")]
@@ -223,19 +236,58 @@ async fn update_bill(
         Some(v) => normalize_anchor(v.as_deref())?,
         None => existing.anchor_date,
     };
+    let old_match_type = existing.vendor_match_type.trim().to_ascii_lowercase();
+    let match_type = match req.vendor_match_type.as_deref() {
+        Some(mt) => validate_bill_match_type(mt)?,
+        None => {
+            if existing.vendor_match_type.trim().is_empty() {
+                "contains".to_string()
+            } else {
+                existing.vendor_match_type
+            }
+        }
+    };
+    let name = match req.name {
+        Some(n) if n.trim().is_empty() => {
+            return Err(AppError::BadRequest("Bill name is required".to_string()));
+        }
+        Some(n) => n.trim().to_string(),
+        None => existing.name.clone(),
+    };
+    let vendor_pattern = match req.vendor_pattern {
+        // An explicitly empty pattern falls back to the bill name, same as on create.
+        Some(p) if p.trim().is_empty() => default_bill_pattern(&match_type, &name),
+        Some(p) => p.trim().to_string(),
+        None if match_type == old_match_type || existing.vendor_pattern.trim().is_empty() => {
+            existing.vendor_pattern
+        }
+        // Switching to regex without a new pattern: keep matching the same text.
+        None if match_type == "regex" => {
+            literal_pattern_to_regex(&old_match_type, &existing.vendor_pattern)
+        }
+        // A regex cannot be turned back into a literal automatically.
+        None if old_match_type == "regex" => {
+            return Err(AppError::BadRequest(
+                "Provide vendor_pattern when changing vendor_match_type away from regex"
+                    .to_string(),
+            ));
+        }
+        None => existing.vendor_pattern,
+    };
+    validate_bill_pattern(&match_type, &vendor_pattern)?;
 
     sqlx::query(
         r#"
         UPDATE recurring_bills
-        SET name = ?1, vendor_pattern = ?2, category_id = ?3, account_id = ?4,
+        SET name = ?1, vendor_pattern = ?2, vendor_match_type = ?16, category_id = ?3, account_id = ?4,
             expected_amount_cents = ?5, offset_cents = ?6, offset_pattern = ?7, offset_label = ?8,
             frequency = ?9, due_day = ?10, autopay = ?11, is_active = ?12, notes = ?13,
             anchor_date = ?15, updated_at = datetime('now')
         WHERE id = ?14
         "#,
     )
-    .bind(req.name.unwrap_or(existing.name))
-    .bind(req.vendor_pattern.unwrap_or(existing.vendor_pattern))
+    .bind(&name)
+    .bind(&vendor_pattern)
     .bind(&cat_id)
     .bind(&acct_id)
     .bind(req.expected_amount_cents.unwrap_or(existing.expected_amount_cents))
@@ -265,6 +317,7 @@ async fn update_bill(
     .bind(req.notes.unwrap_or(existing.notes))
     .bind(&id)
     .bind(&anchor)
+    .bind(&match_type)
     .execute(&state.pool)
     .await?;
 
