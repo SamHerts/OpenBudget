@@ -6,7 +6,8 @@ use regex::Regex;
 use crate::db::models::ParserProfile;
 use crate::parsers::pdf::{
     detect_account_last_four, detect_institution, detect_year_from_text, extract_period_end_date,
-    first_date_after_label, first_money_after_label, PdfRegexTemplate,
+    first_date_after_label, first_money_after_label, resolve_statement_row_date,
+    PdfRegexTemplate,
 };
 use crate::parsers::{
     compute_tx_dedup_hash, parse_date_flexible, parse_money_cents, ParsedDocument, StagedBill,
@@ -202,6 +203,11 @@ pub fn parse_statement_text(text: &str, _filename: &str) -> ParsedDocument {
         )
     });
 
+    // Yearless row dates are anchored to the closing date (see C11 in Issues.md).
+    let closing_naive = statement_date
+        .as_deref()
+        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+
     let ending_balance = first_money_after_label(
         text,
         &[
@@ -245,29 +251,11 @@ pub fn parse_statement_text(text: &str, _filename: &str) -> ParsedDocument {
         let trimmed = line.trim();
         let lower = trimmed.to_lowercase();
 
-        if lower.contains("payments and credits")
-            || lower.contains("payments & credits")
-            || lower.contains("deposits and additions")
-            || lower.contains("deposits & credits")
-            || lower == "payments"
-            || lower == "deposits"
-        {
-            section = SectionSign::Credit;
-            continue;
-        }
-        if lower.contains("purchases")
-            || lower.contains("new charges")
-            || lower.contains("withdrawals")
-            || lower.contains("checks paid")
-            || lower.contains("debits")
-            || lower.contains("fees charged")
-        {
-            section = SectionSign::Expense;
+        if lower.starts_with("total ") {
             continue;
         }
 
-        if lower.starts_with("total ")
-            || lower.contains("balance forward")
+        if lower.contains("balance forward")
             || lower.contains("previous balance")
             || lower.contains("new balance")
             || lower.contains("ending balance")
@@ -276,6 +264,9 @@ pub fn parse_statement_text(text: &str, _filename: &str) -> ParsedDocument {
             continue;
         }
 
+        // Match transaction rows *before* section headers: descriptions such as
+        // "Interest Charge on Purchases" or "POS DEBITS" would otherwise be
+        // mistaken for headers, flipping the section and dropping the row.
         let matched = TWO_COL_TX_RE
             .captures(line)
             .map(|c| (c[1].to_string(), c[2].trim().to_string(), c[3].trim().to_string()))
@@ -285,20 +276,48 @@ pub fn parse_statement_text(text: &str, _filename: &str) -> ParsedDocument {
                     .map(|c| (c[1].to_string(), c[2].trim().to_string(), c[3].trim().to_string()))
             });
 
+        if matched.is_none() {
+            if lower.contains("payments and credits")
+                || lower.contains("payments and other credits")
+                || lower.contains("payments & other credits")
+                || lower.contains("payments & credits")
+                || lower.contains("deposits and additions")
+                || lower.contains("deposits & credits")
+                || lower == "payments"
+                || lower == "deposits"
+            {
+                section = SectionSign::Credit;
+            } else if lower.contains("purchases")
+                || lower == "purchase"
+                || lower.contains("new charges")
+                || lower.contains("withdrawals")
+                || lower.contains("checks paid")
+                || lower.contains("debits")
+                || lower.contains("fees charged")
+            {
+                section = SectionSign::Expense;
+            }
+            continue;
+        }
+
         if let Some((raw_date, raw_desc, raw_amt_str)) = matched {
-            let Some(tx_date) = parse_date_flexible(&raw_date, year) else {
+            let Some(tx_date) = resolve_statement_row_date(&raw_date, closing_naive, year) else {
                 continue;
             };
             let Some(mut amt) = parse_money_cents(&raw_amt_str) else {
                 continue;
             };
 
-            let explicit_sign = raw_amt_str.contains('-')
-                || raw_amt_str.contains('(')
-                || raw_amt_str.to_uppercase().contains("CR")
-                || raw_amt_str.to_uppercase().contains("DR");
+            let upper_amt = raw_amt_str.to_uppercase();
+            let has_cr_dr = upper_amt.contains("CR") || upper_amt.contains("DR");
+            let has_minus_or_parens = raw_amt_str.contains('-') || raw_amt_str.contains('(');
+            let explicit_sign = has_cr_dr || has_minus_or_parens;
 
-            if !explicit_sign {
+            if is_credit_card && has_minus_or_parens && !has_cr_dr {
+                // Card statements mark payments/refunds/credits with a minus or
+                // parentheses regardless of which section they appear in.
+                amt = amt.abs();
+            } else if !explicit_sign {
                 match section {
                     SectionSign::Expense => amt = -amt.abs(),
                     SectionSign::Credit => amt = amt.abs(),
@@ -308,8 +327,6 @@ pub fn parse_statement_text(text: &str, _filename: &str) -> ParsedDocument {
                         }
                     }
                 }
-            } else if is_credit_card && section == SectionSign::Credit && amt < 0 {
-                amt = amt.abs();
             }
 
             let key = (tx_date.clone(), amt, raw_desc.to_lowercase());

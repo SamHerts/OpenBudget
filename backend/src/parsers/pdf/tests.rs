@@ -370,6 +370,31 @@ PURCHASES
 }
 
 #[test]
+fn test_credit_card_single_list_credits_and_header_like_descriptions() {
+    // Single transaction list with no "Payments and Credits" header: signed
+    // amounts are credits, and descriptions containing header keywords
+    // ("Purchases", "Debits") must still be parsed as transactions.
+    let text = r#"
+JPMORGAN CHASE BANK
+Account Number: XXXX-XXXX-XXXX-4821
+Statement Closing Date: 11/25/2026
+New Balance: $1,342.18
+Credit Limit: $15,000.00
+
+ACCOUNT ACTIVITY
+11/05   PAYMENT THANK YOU - WEB                                  -1,100.00
+11/07   TRADER JOE'S #412                                            88.42
+11/09   AMAZON MKTPLACE RETURN                                     (25.99)
+11/10   STATEMENT CREDIT                                            10.00 CR
+11/24   INTEREST CHARGE ON PURCHASES                                12.34
+11/26   POS DEBITS ADJUSTMENT                                        9.99
+"#;
+    let doc = parse_pdf_text(text, "chase_nov.pdf", &[], None);
+    let amounts: Vec<i64> = doc.transactions.iter().map(|t| t.amount_cents).collect();
+    assert_eq!(amounts, vec![110_000, -8_842, 2_599, 1_000, -1_234, -999]);
+}
+
+#[test]
 fn test_parse_monthly_utility_bill() {
     let text = r#"
 Metro Electric & Power
@@ -850,4 +875,28 @@ fn test_resolve_statement_row_date_anchors_to_closing_date() {
     assert_eq!(resolve_statement_row_date("02/29", close_2029, None).as_deref(), Some("2028-02-29"));
     // No closing date: fall back to the detected year.
     assert_eq!(resolve_statement_row_date("11/05", None, Some(2026)).as_deref(), Some("2026-11-05"));
+}
+
+#[test]
+fn test_generic_statement_rows_take_year_from_closing_date() {
+    // Mirrors a real Chase layout: the only 4-digit years in the head are the statement
+    // month and a future terms-change notice. Rows were previously dated 2027.
+    let text = r#"
+                            December 2026                         ULTIMATE REWARDS
+    New Balance                                                            $1,986.30
+    Opening/Closing Date                                 10/29/26 - 11/28/26
+    Credit Access Line                                                    $20,000
+    We are making the following changes to your account, effective 02/01/2027.
+
+ ACCOUNT ACTIVITY
+ PAYMENTS AND OTHER CREDITS
+  10/29                    COSTCO WHSE #2232 SHELBYVILLE TN                     -4.37
+ PURCHASE
+  10/27                    CHICK-FIL-A #01234 RIVERTON TN                      23.60
+  11/16                    CHICK-FIL-A #04321 CENTER CITY TN                 24.73
+"#;
+    let doc = parse_statement_text(text, "Chase-Statement-2026-11-28.pdf");
+    assert_eq!(doc.statement_date.as_deref(), Some("2026-11-28"));
+    let dates: Vec<&str> = doc.transactions.iter().map(|t| t.tx_date.as_str()).collect();
+    assert_eq!(dates, vec!["2026-10-29", "2026-10-27", "2026-11-16"]);
 }
