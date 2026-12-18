@@ -1,18 +1,24 @@
+use std::collections::{BTreeMap, HashMap};
+
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
-use crate::services::analytics::cashflow::{CATEGORY_JOIN, INCOME_CENTS, SPENDING_CENTS};
+use crate::services::analytics::cashflow::{
+    split_income_spending, CATEGORY_JOIN, INCOME_CENTS, SPENDING_CENTS,
+};
 use crate::db::models::{Category, TransactionExpanded};
 use crate::error::{AppError, AppResult};
 use crate::rules::{
     classify_purchase_description, load_compiled_rules, merchant_memory_key,
     merchants_match_for_propagation, train_memory_with_notes,
 };
+use crate::services::bill_patterns::compile_bill_regex;
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -26,6 +32,7 @@ pub fn router() -> Router<AppState> {
 #[derive(Deserialize)]
 struct TxFilterQuery {
     search: Option<String>,
+    search_regex: Option<bool>,
     merchant: Option<String>,
     account_id: Option<String>,
     category_id: Option<String>,
@@ -58,6 +65,7 @@ struct NormalizedTxFilter {
     direction_code: i32,
     merchant: Option<String>,
     search_like: Option<String>,
+    search_regex: Option<Regex>,
     min_amount_cents: Option<i64>,
     max_amount_cents: Option<i64>,
     sort_order: &'static str,
@@ -93,7 +101,17 @@ impl NormalizedTxFilter {
         let from_date = trim_non_empty(q.from_date.as_deref());
         let to_date = trim_non_empty(q.to_date.as_deref());
         let merchant = trim_non_empty(q.merchant.as_deref());
-        let search_like = trim_non_empty(q.search.as_deref()).map(|s| format!("%{s}%"));
+        let raw_search = trim_non_empty(q.search.as_deref());
+        let (search_like, search_regex) = match (raw_search, q.search_regex.unwrap_or(false)) {
+            (Some(s), true) => {
+                let re = compile_bill_regex(&s).map_err(|err| {
+                    AppError::BadRequest(format!("Invalid search regex: {err}"))
+                })?;
+                (None, Some(re))
+            }
+            (Some(s), false) => (Some(format!("%{s}%")), None),
+            (None, _) => (None, None),
+        };
 
         let direction_code: i32 = match q
             .direction
@@ -142,6 +160,7 @@ impl NormalizedTxFilter {
             direction_code,
             merchant,
             search_like,
+            search_regex,
             min_amount_cents: q.min_amount_cents.map(i64::abs),
             max_amount_cents: q.max_amount_cents.map(i64::abs),
             sort_order,
@@ -246,6 +265,67 @@ async fn list_transactions(
     let offset = q.offset.unwrap_or(0).max(0);
     let f = NormalizedTxFilter::from_query(&q)?;
 
+    if let Some(ref re) = f.search_regex {
+        let list_sql = format!(
+            r#"
+            SELECT
+                t.id, t.account_id, a.name AS account_name, a.account_type,
+                t.tx_date, t.post_date, t.merchant, t.raw_description, t.amount_cents,
+                t.category_id, c.name AS category_name, c.color AS category_color,
+                t.is_transfer, t.transfer_pair_id, t.is_pending, t.is_excluded,
+                t.notes, t.tags_json, t.document_id, d.original_filename AS document_filename,
+                t.bill_id, t.created_at
+            FROM transactions t
+            JOIN accounts a ON a.id = t.account_id
+            LEFT JOIN categories c ON c.id = t.category_id
+            LEFT JOIN documents d ON d.id = t.document_id
+            {TX_FILTER_WHERE}
+            ORDER BY {sort}
+            "#,
+            sort = f.sort_order
+        );
+        let all_rows = bind_tx_filter(sqlx::query_as::<_, TransactionExpanded>(&list_sql), &f)
+            .fetch_all(&state.pool)
+            .await?;
+
+        let mut matched: Vec<TransactionExpanded> = Vec::new();
+        let mut total_inflow = 0i64;
+        let mut total_outflow = 0i64;
+        let mut missing_document_count = 0i64;
+        for row in all_rows {
+            if !(re.is_match(&row.merchant)
+                || re.is_match(&row.raw_description)
+                || re.is_match(&row.notes))
+            {
+                continue;
+            }
+            if row.document_id.is_none() {
+                missing_document_count += 1;
+            }
+            if row.is_transfer == 0 {
+                if row.amount_cents > 0 {
+                    total_inflow += row.amount_cents;
+                } else if row.amount_cents < 0 {
+                    total_outflow += -row.amount_cents;
+                }
+            }
+            matched.push(row);
+        }
+        let total = matched.len() as i64;
+        let items: Vec<TransactionExpanded> = matched
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        return Ok(Json(TransactionsPage {
+            items,
+            total,
+            total_inflow_cents: total_inflow,
+            total_outflow_cents: total_outflow,
+            missing_document_count,
+        }));
+    }
+
     let list_sql = format!(
         r#"
         SELECT
@@ -304,6 +384,156 @@ async fn transactions_summary(
     Query(q): Query<TxFilterQuery>,
 ) -> AppResult<Json<TransactionsSummaryResponse>> {
     let f = NormalizedTxFilter::from_query(&q)?;
+
+    if let Some(ref re) = f.search_regex {
+        type SummaryRow = (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            Option<String>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let sql = format!(
+            r#"
+            SELECT
+                t.tx_date, t.merchant, t.raw_description, t.notes,
+                t.amount_cents, t.is_transfer,
+                t.category_id, COALESCE(c.name, 'Uncategorized'), COALESCE(c.color, '#64748b'),
+                c.kind, c.name
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            {TX_FILTER_WHERE}
+            "#
+        );
+        let rows: Vec<SummaryRow> = bind_tx_filter(sqlx::query_as(&sql), &f)
+            .fetch_all(&state.pool)
+            .await?;
+
+        type CatKey = (Option<String>, String, String);
+        type BucketTotals = (i64, i64, i64);
+        let mut total = 0i64;
+        let mut total_inflow = 0i64;
+        let mut total_outflow = 0i64;
+        let mut monthly: BTreeMap<String, BucketTotals> = BTreeMap::new();
+        let mut cats: HashMap<CatKey, BucketTotals> = HashMap::new();
+        let mut merchants: HashMap<String, BucketTotals> = HashMap::new();
+
+        for (
+            tx_date,
+            merchant,
+            raw_desc,
+            notes,
+            amt,
+            is_transfer,
+            cat_id,
+            cat_name,
+            cat_color,
+            cat_kind,
+            raw_cat_name,
+        ) in rows
+        {
+            if !(re.is_match(&merchant) || re.is_match(&raw_desc) || re.is_match(&notes)) {
+                continue;
+            }
+            total += 1;
+            if is_transfer == 0 {
+                // Raw cash-flow totals stay sign-based ("Inflow" / "Outflow").
+                if amt > 0 {
+                    total_inflow += amt;
+                } else {
+                    total_outflow += -amt;
+                }
+            }
+            // Income/spending buckets net refunds against spending.
+            let (inc, out) = if is_transfer == 0 {
+                split_income_spending(amt, cat_kind.as_deref(), raw_cat_name.as_deref())
+            } else {
+                (0, 0)
+            };
+
+            let ym = tx_date.get(..7).unwrap_or(&tx_date).to_string();
+            let m = monthly.entry(ym).or_default();
+            m.0 += inc;
+            m.1 += out;
+            m.2 += 1;
+
+            let c = cats.entry((cat_id, cat_name, cat_color)).or_default();
+            c.0 += out;
+            c.1 += inc;
+            c.2 += 1;
+
+            let mer = merchants.entry(merchant).or_default();
+            mer.0 += out;
+            mer.1 += inc;
+            mer.2 += 1;
+        }
+
+        let by_month = monthly
+            .into_iter()
+            .map(|(month, (income_cents, spending_cents, count))| TransactionMonthlyBucket {
+                month,
+                income_cents,
+                spending_cents,
+                net_cents: income_cents - spending_cents,
+                count,
+            })
+            .collect();
+
+        let mut by_category: Vec<TransactionCategoryBucket> = cats
+            .into_iter()
+            .map(
+                |((category_id, category_name, color), (spent_cents, income_cents, count))| {
+                    TransactionCategoryBucket {
+                        category_id,
+                        category_name,
+                        color,
+                        spent_cents,
+                        income_cents,
+                        net_cents: income_cents - spent_cents,
+                        count,
+                    }
+                },
+            )
+            .collect();
+        by_category.sort_by(|a, b| {
+            b.spent_cents
+                .cmp(&a.spent_cents)
+                .then_with(|| b.income_cents.cmp(&a.income_cents))
+        });
+        by_category.truncate(12);
+
+        let mut by_merchant: Vec<TransactionMerchantBucket> = merchants
+            .into_iter()
+            .map(|(merchant, (spent_cents, income_cents, count))| TransactionMerchantBucket {
+                merchant,
+                spent_cents,
+                income_cents,
+                net_cents: income_cents - spent_cents,
+                count,
+            })
+            .collect();
+        by_merchant.sort_by(|a, b| {
+            b.spent_cents
+                .cmp(&a.spent_cents)
+                .then_with(|| b.income_cents.cmp(&a.income_cents))
+        });
+        by_merchant.truncate(12);
+
+        return Ok(Json(TransactionsSummaryResponse {
+            total,
+            total_inflow_cents: total_inflow,
+            total_outflow_cents: total_outflow,
+            by_month,
+            by_category,
+            by_merchant,
+        }));
+    }
 
     let totals_sql = format!(
         r#"
