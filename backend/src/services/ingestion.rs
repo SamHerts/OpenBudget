@@ -809,7 +809,7 @@ async fn commit_bill(
     let billing_month = bill
         .billing_month
         .clone()
-        .unwrap_or_else(|| Utc::now().format("%Y-%m").to_string());
+        .unwrap_or_else(crate::date_util::current_ym);
     let due_date = bill
         .due_date
         .clone()
@@ -817,7 +817,7 @@ async fn commit_bill(
     let status = if bill.mark_paid { "paid" } else { "upcoming" };
     let paid_date = bill
         .mark_paid
-        .then(|| Utc::now().format("%Y-%m-%d").to_string());
+        .then(crate::date_util::today_str);
 
     sqlx::query(
         r#"

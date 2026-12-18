@@ -9,7 +9,6 @@ pub use bills::{
 pub use net_worth::{compute_current_net_worth, compute_net_worth_history};
 pub use overview::{compute_dashboard_overview, compute_monthly_overview};
 
-use chrono::Datelike;
 use serde::Serialize;
 
 use crate::db::models::RecurringBill;
@@ -238,7 +237,5 @@ pub struct MonthlyDashboardOverview {
 
 
 pub fn default_current_month() -> String {
-    // Local wall-clock month (a UTC month flips early in the evening for US users).
-    let now = chrono::Local::now();
-    format!("{:04}-{:02}", now.year(), now.month())
+    crate::date_util::current_ym()
 }

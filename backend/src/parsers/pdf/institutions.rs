@@ -54,7 +54,7 @@ static M1_HYSA_CELL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn parse_uwcu_statement(text: &str) -> ParsedDocument {
-    let year = detect_year_from_text(text).or_else(|| Some(Utc::now().year()));
+    let year = detect_year_from_text(text).or_else(|| Some(crate::date_util::current_year()));
     let statement_date = first_date_after_label(text, &["statement date"], year)
         .or_else(|| extract_period_end_date(text));
 
@@ -192,7 +192,7 @@ fn resolve_billing_cycle_mmdd(
 /// Deterministic parser for American Express Credit/Charge Card PDF statements
 /// (including Screen Reader Optimized Platinum/Gold/Blue Cash statements).
 pub(super) fn parse_amex_statement(text: &str) -> ParsedDocument {
-    let year = detect_year_from_text(text).or_else(|| Some(Utc::now().year()));
+    let year = detect_year_from_text(text).or_else(|| Some(crate::date_util::current_year()));
     let statement_date = first_date_after_label(
         text,
         &["closing date", "statement closing date"],
@@ -356,7 +356,7 @@ pub(super) fn parse_amex_statement(text: &str) -> ParsedDocument {
 
 /// Deterministic parser for UW Credit Union Visa Credit Card statements (e.g. Visa Signature Rewards).
 pub(super) fn parse_uwcu_visa_statement(text: &str, filename: &str) -> ParsedDocument {
-    let year = detect_year_from_text(text).or_else(|| Some(Utc::now().year()));
+    let year = detect_year_from_text(text).or_else(|| Some(crate::date_util::current_year()));
     let statement_date = first_date_after_label(
         text,
         &["statement closing date", "closing date"],

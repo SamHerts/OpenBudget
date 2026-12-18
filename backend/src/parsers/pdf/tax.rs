@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use chrono::{Datelike, Utc};
 use regex::Regex;
 
 use crate::parsers::pdf::{
@@ -51,7 +50,7 @@ pub fn parse_w2_text(text: &str, filename: &str) -> ParsedDocument {
                 .and_then(|c| c[1].parse::<i64>().ok())
         })
         .or_else(|| detect_year_from_text(text).map(i64::from))
-        .unwrap_or_else(|| (Utc::now().year() - 1) as i64);
+        .unwrap_or_else(|| (crate::date_util::current_year() - 1) as i64);
 
     let lines: Vec<&str> = text.lines().collect();
 
@@ -373,7 +372,7 @@ pub fn parse_tax_return_text(text: &str, filename: &str) -> ParsedDocument {
                 .and_then(|cap| cap[1].parse::<i32>().ok())
         })
         .or_else(|| detect_year_from_text(&format!("{form_text}\n{filename}")))
-        .unwrap_or_else(|| Utc::now().year() - 1) as i64;
+        .unwrap_or_else(|| crate::date_util::current_year() - 1) as i64;
 
     // Detect explicitly checked Filing Status box on Form 1040 Page 1
     let checked_status = |label_pat: &str| -> bool {

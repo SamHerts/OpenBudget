@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, NaiveDate, Utc};
+use chrono::{Datelike, Duration, NaiveDate};
 
 pub(super) use crate::date_util::shift_month_str as shift_month;
 use crate::date_util::last_day_of_month_date;
@@ -164,7 +164,7 @@ pub(super) fn resolve_range(
 ) -> AppResult<ResolvedRange> {
     let (ay, am) = parse_ym(&req.anchor_month)?;
     let anchor_month = ym_string(ay, am);
-    let current_year = Utc::now().year();
+    let current_year = crate::date_util::current_year();
 
     match req.timeframe {
         OverviewTimeframe::Month => {
@@ -494,7 +494,7 @@ pub(super) fn build_timeframe_summaries(
 
         let label = if tf == OverviewTimeframe::Ytd {
             let (ay, am) = parse_ym(anchor_month)?;
-            if ay < Utc::now().year() && am == 12 {
+            if ay < crate::date_util::current_year() && am == 12 {
                 format!("{ay} Year")
             } else {
                 format!("{ay} YTD")

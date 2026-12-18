@@ -1,4 +1,3 @@
-use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
@@ -61,7 +60,7 @@ pub async fn build_sanitized_catalog(pool: &SqlitePool) -> AppResult<Value> {
             .await?;
 
     Ok(json!({
-        "today": Utc::now().format("%Y-%m-%d").to_string(),
+        "today": crate::date_util::today_str(),
         "current_month": default_current_month(),
         "transaction_count": tx_count,
         "ledger_date_range": {

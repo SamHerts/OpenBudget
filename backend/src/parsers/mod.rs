@@ -6,7 +6,7 @@ pub mod pdf;
 
 use std::sync::LazyLock;
 
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -423,7 +423,7 @@ pub fn parse_date_flexible(raw: &str, default_year: Option<i32>) -> Option<Strin
     }
 
     // Short MM/DD or M/D or "Nov 05" -> infer year from statement period or current year
-    let year = default_year.unwrap_or_else(|| Utc::now().year());
+    let year = default_year.unwrap_or_else(crate::date_util::current_year);
     let with_year_slash = format!("{date_token}/{year}");
     if let Ok(d) = NaiveDate::parse_from_str(&with_year_slash, "%m/%d/%Y") {
         return Some(d.format("%Y-%m-%d").to_string());

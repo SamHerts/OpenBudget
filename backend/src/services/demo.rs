@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{Datelike, Utc};
+use chrono::Datelike;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
@@ -55,10 +55,10 @@ pub async fn load_demo_data(pool: &SqlitePool) -> AppResult<()> {
         ("Auto Loan", "Credit Union", "loan", "liability", "5520", 1_180_000),
     ];
 
-    let now = Utc::now();
+    let now = crate::date_util::today();
     let cur_y = now.year();
     let cur_m = now.month() as i32;
-    let today_str = now.format("%Y-%m-%d").to_string();
+    let today_str = crate::date_util::today_str();
 
     for (name, inst, atype, aclass, last4, bal) in accounts {
         let id = Uuid::new_v4().to_string();

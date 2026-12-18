@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use sqlx::SqlitePool;
 
 use crate::date_util::last_day_of_month_date;
@@ -354,7 +354,7 @@ pub async fn compute_bills_for_month(
     pool: &SqlitePool,
     month: &str,
 ) -> AppResult<Vec<BillStatusItem>> {
-    compute_bills_for_month_as_of(pool, month, Local::now().date_naive()).await
+    compute_bills_for_month_as_of(pool, month, crate::date_util::today()).await
 }
 
 pub async fn compute_bills_for_month_as_of(

@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -241,8 +240,7 @@ struct NormalizeBudgetsResponse {
 }
 
 fn current_local_month() -> String {
-    let now = chrono::Local::now();
-    format!("{:04}-{:02}", now.year(), now.month())
+    crate::date_util::current_ym()
 }
 
 fn compute_median(vals: &[i64]) -> i64 {

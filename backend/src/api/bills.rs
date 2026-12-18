@@ -317,7 +317,7 @@ async fn mark_bill_paid(
         .or_else(|| due_date.as_ref().map(|d| d[..7].to_string()))
         .unwrap_or_else(default_current_month);
     let paid_date = normalize_anchor(req.paid_date.as_deref())?
-        .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        .unwrap_or_else(crate::date_util::today_str);
     let due_date = due_date
         .or_else(|| occurrence_due_date_for_month(&bill, &month))
         .unwrap_or_else(|| format!("{month}-{:02}", bill.due_day.clamp(1, 28)));

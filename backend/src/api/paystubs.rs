@@ -1,7 +1,6 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use chrono::{Datelike, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -48,7 +47,7 @@ async fn paystubs_summary(
     AuthUser(_): AuthUser,
     Query(q): Query<YearQuery>,
 ) -> AppResult<Json<PaystubYtdSummary>> {
-    let year = q.year.unwrap_or_else(|| Utc::now().year());
+    let year = q.year.unwrap_or_else(crate::date_util::current_year);
     let summary = compute_paystub_ytd_summary(&state.pool, year).await?;
     Ok(Json(summary))
 }

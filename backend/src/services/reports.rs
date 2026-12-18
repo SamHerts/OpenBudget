@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use chrono::{Datelike, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -232,7 +231,7 @@ pub async fn compute_taxes_overview(pool: &SqlitePool) -> AppResult<TaxesOvervie
     .await?;
 
     let mut years = BTreeSet::new();
-    years.insert(Utc::now().year() as i64);
+    years.insert(crate::date_util::current_year() as i64);
     for r in &raw_returns {
         years.insert(r.tax_year);
     }

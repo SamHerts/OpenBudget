@@ -77,7 +77,7 @@ async fn create_account(
         .account_class
         .unwrap_or_else(|| default_account_class(&req.account_type).to_string());
     let id = Uuid::new_v4().to_string();
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let today = crate::date_util::today_str();
 
     sqlx::query(
         r#"
@@ -163,7 +163,7 @@ async fn update_account(
         .unwrap_or(existing.is_archived);
     let new_notes = req.notes.unwrap_or(existing.notes);
 
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let today = crate::date_util::today_str();
     let bal_updated = if req.current_balance_cents.is_some() {
         Some(today.clone())
     } else {

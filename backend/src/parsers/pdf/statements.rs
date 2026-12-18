@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use chrono::{Datelike, Utc};
 use regex::Regex;
 
 use crate::db::models::ParserProfile;
@@ -145,7 +144,7 @@ pub fn parse_bill_text(text: &str, filename: &str) -> ParsedDocument {
     let billing_month = due_date
         .as_deref()
         .map(|d| d.chars().take(7).collect::<String>())
-        .or_else(|| Some(Utc::now().format("%Y-%m").to_string()));
+        .or_else(|| Some(crate::date_util::current_ym()));
 
     let mut warnings = Vec::new();
     if amount_due == 0 {
@@ -185,7 +184,7 @@ pub fn parse_bill_text(text: &str, filename: &str) -> ParsedDocument {
 }
 
 pub fn parse_statement_text(text: &str, _filename: &str) -> ParsedDocument {
-    let year = detect_year_from_text(text).or_else(|| Some(Utc::now().year()));
+    let year = detect_year_from_text(text).or_else(|| Some(crate::date_util::current_year()));
     let institution = detect_institution(text);
     let last_four = detect_account_last_four(text);
 

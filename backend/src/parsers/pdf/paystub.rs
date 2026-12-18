@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use chrono::Utc;
 use regex::Regex;
 
 use crate::parsers::pdf::{
@@ -50,7 +49,7 @@ pub(super) fn parse_ornl_two_column_paystub(text: &str, filename: &str) -> Parse
         }
     }
 
-    let pay_date = pay_date.unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+    let pay_date = pay_date.unwrap_or_else(crate::date_util::today_str);
 
     let lower = text.to_lowercase();
     let employer = if lower.contains("oak ridge, tn") || lower.contains("post office box 2008") {
@@ -263,7 +262,7 @@ pub fn parse_paystub_text(text: &str, filename: &str) -> ParsedDocument {
         &["pay date", "check date", "payment date", "date paid"],
         year,
     )
-    .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+    .unwrap_or_else(crate::date_util::today_str);
 
     let period_start = first_date_after_label(
         text,

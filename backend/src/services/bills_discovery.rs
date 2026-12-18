@@ -885,7 +885,7 @@ pub async fn discover_recurring_bills(pool: &SqlitePool) -> AppResult<DiscoverBi
         WHERE t.amount_cents < 0
           AND t.is_transfer = 0
           AND t.is_excluded = 0
-          AND t.tx_date <= date('now', '+7 days')
+          AND t.tx_date <= date('now', 'localtime', '+7 days')
         ORDER BY t.tx_date ASC
         "#,
     )

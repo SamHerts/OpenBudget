@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -1103,7 +1103,7 @@ pub async fn compute_investments_overview(
         .first()
         .and_then(|s| s.statement_date.get(0..4))
         .and_then(|y| y.parse::<i32>().ok())
-        .unwrap_or_else(|| Utc::now().year());
+        .unwrap_or_else(crate::date_util::current_year);
     let ytd_prefix = format!("{ytd_year:04}-");
 
     // Per-account summaries
@@ -1684,7 +1684,7 @@ fn build_performance_history(
     }
 
     if months.is_empty() {
-        let cur_ym = Utc::now().format("%Y-%m").to_string();
+        let cur_ym = crate::date_util::current_ym();
         months.insert(cur_ym);
     }
 

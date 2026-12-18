@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use chrono::Utc;
 use regex::Regex;
 
 use crate::parsers::pdf::{
@@ -19,7 +18,7 @@ static RATE_RE: LazyLock<Regex> =
 pub fn parse_mortgage_statement(text: &str) -> ParsedDocument {
     let year = detect_year_from_text(text);
     let statement_date = first_date_after_label(text, &["statement date", "billing date"], year)
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+        .unwrap_or_else(crate::date_util::today_str);
     let due_date = first_date_after_label(text, &["payment due date", "due date"], year);
 
     let lower = text.to_lowercase();
