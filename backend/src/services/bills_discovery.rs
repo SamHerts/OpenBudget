@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use crate::db::{get_setting, set_setting};
 use crate::db::models::RecurringBill;
 use crate::error::{AppError, AppResult};
+use crate::services::bill_patterns::BillVendorMatcher;
 
 const DISMISSED_KEY: &str = "dismissed_bill_candidates";
 
@@ -24,6 +25,7 @@ pub struct DiscoveredBillCandidate {
     pub fingerprint: String,
     pub suggested_name: String,
     pub vendor_pattern: String,
+    pub vendor_match_type: String,
     pub expected_amount_cents: i64,
     pub offset_cents: i64,
     pub offset_pattern: String,
@@ -552,14 +554,13 @@ pub fn detect_recurring_bills_from_rows(
             if b.is_active == 0 {
                 return false;
             }
-            let pat = b.vendor_pattern.trim().to_lowercase();
-            if pat.is_empty() {
+            let Some(matcher) = BillVendorMatcher::from_bill(b) else {
                 return false;
-            }
-            let text_hit = recent_rows.iter().take(3).any(|r| {
-                r.merchant.to_lowercase().contains(&pat)
-                    || r.raw_description.to_lowercase().contains(&pat)
-            });
+            };
+            let text_hit = recent_rows
+                .iter()
+                .take(3)
+                .any(|r| matcher.matches(&r.merchant, &r.raw_description));
             if !text_hit {
                 return false;
             }
@@ -676,6 +677,7 @@ pub fn detect_recurring_bills_from_rows(
             fingerprint,
             suggested_name,
             vendor_pattern,
+            vendor_match_type: "contains".to_string(),
             expected_amount_cents,
             offset_cents: 0,
             offset_pattern: String::new(),

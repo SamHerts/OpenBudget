@@ -20,9 +20,10 @@ use sqlx::SqlitePool;
 
 use crate::date_util::last_day_of_month_date;
 use crate::db::models::{BillPayment, RecurringBill};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::analytics::timeframes::parse_ym;
 use crate::services::analytics::BillStatusItem;
+use crate::services::bill_patterns::BillVendorMatcher;
 
 /// Days after the due date before an unpaid bill is considered overdue (bank posting lag).
 const OVERDUE_GRACE_DAYS: i64 = 3;
@@ -298,34 +299,64 @@ fn snap_to_due(date: NaiveDate, due_day: i64) -> NaiveDate {
     same_month
 }
 
-fn like_pattern(raw: &str) -> String {
-    format!("%{}%", raw.trim())
+#[derive(Debug, Clone)]
+struct ExpenseLedgerRow {
+    id: String,
+    account_id: String,
+    date: NaiveDate,
+    amount: i64,
+    merchant: String,
+    raw_description: String,
 }
 
-async fn load_matching_txs(pool: &SqlitePool, bill: &RecurringBill) -> AppResult<Vec<MatchTx>> {
-    if bill.vendor_pattern.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+async fn load_expense_ledger_rows(pool: &SqlitePool) -> AppResult<Vec<ExpenseLedgerRow>> {
+    let rows: Vec<(String, String, String, i64, String, String)> = sqlx::query_as(
         r#"
-        SELECT id, tx_date, ABS(amount_cents)
+        SELECT id, account_id, tx_date, ABS(amount_cents), merchant, raw_description
         FROM transactions
         WHERE amount_cents < 0
           AND is_transfer = 0
           AND is_excluded = 0
-          AND (merchant LIKE ?1 OR raw_description LIKE ?1)
-          AND (?2 IS NULL OR account_id = ?2)
         ORDER BY tx_date ASC
         "#,
     )
-    .bind(like_pattern(&bill.vendor_pattern))
-    .bind(&bill.account_id)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, d, amount)| Some(MatchTx { id, date: parse_date(&d)?, amount }))
+        .filter_map(|(id, account_id, d, amount, merchant, raw_description)| {
+            Some(ExpenseLedgerRow {
+                id,
+                account_id,
+                date: parse_date(&d)?,
+                amount,
+                merchant,
+                raw_description,
+            })
+        })
         .collect())
+}
+
+fn filter_matching_txs(ledger: &[ExpenseLedgerRow], bill: &RecurringBill) -> Vec<MatchTx> {
+    let Some(matcher) = BillVendorMatcher::from_bill(bill) else {
+        return Vec::new();
+    };
+    ledger
+        .iter()
+        .filter(|row| {
+            if let Some(ref acct) = bill.account_id
+                && row.account_id != *acct
+            {
+                return false;
+            }
+            matcher.matches(&row.merchant, &row.raw_description)
+        })
+        .map(|row| MatchTx {
+            id: row.id.clone(),
+            date: row.date,
+            amount: row.amount,
+        })
+        .collect()
 }
 
 /// Score a candidate transaction against an expected occurrence: prefer transactions whose amount
@@ -399,12 +430,14 @@ pub async fn compute_bills_for_month_as_of(
     let global_through: Option<NaiveDate> =
         freshness.values().filter_map(|d| parse_date(d)).max();
 
+    let ledger_expenses = load_expense_ledger_rows(pool).await?;
+
     let mut claimed: HashSet<String> = HashSet::new();
     let mut items = Vec::with_capacity(bills.len());
 
     for bill in bills {
         let cadence = Cadence::parse(&bill.frequency);
-        let txs = load_matching_txs(pool, &bill).await?;
+        let txs = filter_matching_txs(&ledger_expenses, &bill);
         let historical_txs: Vec<&MatchTx> = {
             let up_to_today: Vec<&MatchTx> = txs.iter().filter(|t| t.date <= today).collect();
             if up_to_today.is_empty() {
@@ -704,26 +737,31 @@ pub async fn compute_bills_for_month_as_of(
                 .filter_map(|o| o.paid.map(|p| p.0))
                 .max()
                 .unwrap_or(focus_due);
-            let credit_rows: Vec<(String, i64)> = sqlx::query_as(
+            // Same literal, case-insensitive `contains` matcher (and the same
+            // exclusion rules) as the main bill match, rather than SQL LIKE.
+            let offset_matcher = BillVendorMatcher::new("contains", &bill.offset_pattern)
+                .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+            let credit_rows: Vec<(i64, String, String)> = sqlx::query_as(
                 r#"
-                SELECT tx_date, amount_cents
+                SELECT amount_cents, merchant, raw_description
                 FROM transactions
                 WHERE tx_date BETWEEN ?1 AND ?2
                   AND amount_cents > 0
                   AND is_transfer = 0
-                  AND (merchant LIKE ?3 OR raw_description LIKE ?3)
-                  AND (?4 IS NULL OR account_id = ?4)
+                  AND is_excluded = 0
+                  AND (?3 IS NULL OR account_id = ?3)
                 "#,
             )
             .bind(fmt(ref_date - Duration::days(3)))
             .bind(fmt(ref_date + Duration::days(20)))
-            .bind(like_pattern(&bill.offset_pattern))
             .bind(&bill.account_id)
             .fetch_all(pool)
             .await?;
-            if let Some((_, camt)) = credit_rows
+            if let Some(camt) = credit_rows
                 .into_iter()
-                .min_by_key(|(_, camt)| (camt - actual_amount).abs())
+                .filter(|(_, merchant, raw)| offset_matcher.matches(merchant, raw))
+                .map(|(camt, _, _)| camt)
+                .min_by_key(|camt| (camt - actual_amount).abs())
             {
                 offset_amount = camt.min(actual_amount).max(0);
                 offset_matched = true;
