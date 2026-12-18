@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { ArrowLeft, BarChart3, Plus, RotateCcw, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, FileX2, Plus, RotateCcw, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatMoney } from '../lib/format';
 import type {
@@ -129,10 +129,17 @@ export function TransactionsPage({
     const seq = ++loadSeqRef.current;
     const filterParams = {
       search: debouncedSearch || undefined,
+      search_regex: filters.searchRegex && debouncedSearch ? true : undefined,
       merchant: filters.merchant || undefined,
       account_id: filters.accountId || undefined,
       category_id: filters.categoryId || undefined,
       document_id: filters.documentId || undefined,
+      has_document:
+        filters.hasDocument === 'yes'
+          ? true
+          : filters.hasDocument === 'no'
+            ? false
+            : undefined,
       month: filters.month || undefined,
       from_date: filters.fromDate || undefined,
       to_date: filters.toDate || undefined,
@@ -162,10 +169,12 @@ export function TransactionsPage({
     }
   }, [
     debouncedSearch,
+    filters.searchRegex,
     filters.merchant,
     filters.accountId,
     filters.categoryId,
     filters.documentId,
+    filters.hasDocument,
     filters.month,
     filters.fromDate,
     filters.toDate,
@@ -419,6 +428,30 @@ export function TransactionsPage({
                 {formatMoney(page.total_inflow_cents - page.total_outflow_cents, { showSign: true })}
               </strong>
             </span>
+            {page.missing_document_count > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  dispatchFilters({
+                    type: 'SET',
+                    patch: { hasDocument: filters.hasDocument === 'no' ? 'all' : 'no' },
+                  })
+                }
+                title={
+                  filters.hasDocument === 'no'
+                    ? 'Click to show all transactions'
+                    : 'Click to filter transactions with no source document'
+                }
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-sans text-[11px] font-semibold transition ${
+                  filters.hasDocument === 'no'
+                    ? 'border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-200'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
+                }`}
+              >
+                <FileX2 className="h-3 w-3" />
+                {page.missing_document_count} without doc
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -603,6 +636,12 @@ export function TransactionsPage({
         onApplySimilar={(mode) => void handleApplySimilar(mode)}
         onDismissSimilar={() => setSimilarPrompt(null)}
         onChangeOffset={(next) => dispatchFilters({ type: 'SET_OFFSET', offset: next })}
+        onFilterMissingDoc={() =>
+          dispatchFilters({
+            type: 'SET',
+            patch: { hasDocument: filters.hasDocument === 'no' ? 'all' : 'no' },
+          })
+        }
       />
 
       <AddTransactionModal

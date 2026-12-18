@@ -1,5 +1,12 @@
 import { Fragment, useState } from 'react';
-import { ArrowLeftRight, ChevronLeft, ChevronRight, FileText, Trash2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  FileX2,
+  Trash2,
+} from 'lucide-react';
 import { formatMoney } from '../../lib/format';
 import type { Category, TransactionsPage as TxPage } from '../../lib/types';
 import {
@@ -24,6 +31,7 @@ interface TransactionTableProps {
   onApplySimilar: (mode: 'all' | 'uncategorized' | 'all_and_rule') => void;
   onDismissSimilar: () => void;
   onChangeOffset: (nextOffset: number) => void;
+  onFilterMissingDoc?: () => void;
 }
 
 export function TransactionTable({
@@ -43,6 +51,7 @@ export function TransactionTable({
   onApplySimilar,
   onDismissSimilar,
   onChangeOffset,
+  onFilterMissingDoc,
 }: TransactionTableProps) {
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [editingCatTxId, setEditingCatTxId] = useState<string | null>(null);
@@ -95,13 +104,18 @@ export function TransactionTable({
             ) : (
               page.items.map((tx) => {
                 const isUncat = !tx.category_name || tx.category_name === 'Uncategorized';
+                const missingDoc = !tx.document_id;
                 const draftVal = noteDrafts[tx.id] ?? tx.notes;
 
                 return (
                   <Fragment key={tx.id}>
                     <tr
                       data-ai-target={`tx-${tx.id}`}
-                      className="transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      className={`transition hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                        missingDoc
+                          ? 'border-l-2 border-l-amber-500/75 bg-amber-500/[0.04] dark:bg-amber-500/[0.06]'
+                          : ''
+                      }`}
                     >
                       <td className="px-4 py-2.5 align-top">
                         <input
@@ -211,19 +225,31 @@ export function TransactionTable({
                       </td>
                       <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
-                          {tx.document_id && (
+                          {tx.document_id ? (
                             <a
                               href={`/api/v1/inbox/${tx.document_id}/file`}
                               target="_blank"
                               rel="noreferrer"
                               title={tx.document_filename ?? 'View source document'}
-                              className="text-indigo-400 hover:text-indigo-300"
+                              className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold text-indigo-500 hover:bg-indigo-500/20 dark:text-indigo-300"
                             >
-                              <FileText className="h-3.5 w-3.5" />
+                              <FileText className="h-3 w-3" />
+                              Doc
                             </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onFilterMissingDoc?.()}
+                              title="No associated source document (manual entry or source file deleted) — click to filter undocumented transactions"
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                            >
+                              <FileX2 className="h-3 w-3" />
+                              No doc
+                            </button>
                           )}
                           <button
                             onClick={() => void onDelete(tx.id)}
+                            title="Delete transaction"
                             className="text-slate-400 hover:text-rose-400"
                           >
                             <Trash2 className="h-3.5 w-3.5" />

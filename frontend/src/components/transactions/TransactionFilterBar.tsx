@@ -34,11 +34,35 @@ export function TransactionFilterBar({
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
             type="text"
-            placeholder="Search merchant or description..."
+            placeholder={
+              filters.searchRegex
+                ? 'Regex (e.g. Walmart\\+ Member|WMT Plus)...'
+                : 'Search merchant or description...'
+            }
             value={filters.search}
             onChange={(e) => dispatch({ type: 'SET', patch: { search: e.target.value } })}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+            className={`w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-11 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 ${
+              filters.searchRegex ? 'font-mono' : ''
+            }`}
           />
+          <button
+            type="button"
+            onClick={() =>
+              dispatch({ type: 'SET', patch: { searchRegex: !filters.searchRegex } })
+            }
+            title={
+              filters.searchRegex
+                ? 'Regex search enabled (click to switch to plain text)'
+                : 'Enable regex search'
+            }
+            className={`absolute right-1.5 top-1.5 rounded-lg px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${
+              filters.searchRegex
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            .*
+          </button>
         </div>
         <select
           value={filters.accountId}
@@ -141,6 +165,26 @@ export function TransactionFilterBar({
         </div>
 
         <select
+          aria-label="Filter by source document"
+          value={filters.hasDocument}
+          onChange={(e) =>
+            dispatch({
+              type: 'SET',
+              patch: { hasDocument: e.target.value as 'all' | 'yes' | 'no' },
+            })
+          }
+          className={`rounded-xl border px-2.5 py-1.5 text-xs ${
+            filters.hasDocument === 'no'
+              ? 'border-amber-500/50 bg-amber-500/10 font-semibold text-amber-700 dark:text-amber-300'
+              : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950'
+          }`}
+        >
+          <option value="all">All Sources</option>
+          <option value="yes">Has Source Doc</option>
+          <option value="no">No Source Doc</option>
+        </select>
+
+        <select
           aria-label="Sort transactions"
           value={filters.sortBy}
           onChange={(e) =>
@@ -228,6 +272,20 @@ export function TransactionFilterBar({
               className="inline-flex items-center gap-1 rounded-full bg-slate-500/15 px-2.5 py-0.5 font-mono-num font-medium text-slate-700 hover:bg-slate-500/25 dark:text-slate-300"
             >
               {filters.fromDate || '…'} → {filters.toDate || '…'}
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          {filters.hasDocument !== 'all' && (
+            <button
+              type="button"
+              onClick={() => dispatch({ type: 'SET', patch: { hasDocument: 'all' } })}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium ${
+                filters.hasDocument === 'no'
+                  ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                  : 'bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25 dark:text-indigo-300'
+              }`}
+            >
+              {filters.hasDocument === 'no' ? 'Source: No document' : 'Source: Has document'}
               <X className="h-3 w-3" />
             </button>
           )}

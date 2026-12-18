@@ -29,10 +29,12 @@ export interface OverviewViewState {
 
 export interface TransactionsFilterIntent {
   search?: string;
+  searchRegex?: boolean;
   merchant?: string;
   accountId?: string;
   categoryId?: string; // UUID or '__uncategorized__'
   documentId?: string;
+  hasDocument?: 'all' | 'yes' | 'no';
   month?: string;
   fromDate?: string;
   toDate?: string;

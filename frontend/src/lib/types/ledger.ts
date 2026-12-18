@@ -183,6 +183,7 @@ export interface TransactionsPage {
   total: number;
   total_inflow_cents: number;
   total_outflow_cents: number;
+  missing_document_count: number;
 }
 
 export interface TransactionMonthlyBucket {
@@ -652,10 +653,12 @@ export interface UpdateCategoryPayload {
 
 export interface TransactionsQueryParams {
   search?: string;
+  search_regex?: boolean;
   merchant?: string;
   account_id?: string;
   category_id?: string;
   document_id?: string;
+  has_document?: boolean;
   month?: string;
   from_date?: string;
   to_date?: string;

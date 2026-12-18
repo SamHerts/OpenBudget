@@ -6,10 +6,12 @@ import type {
 
 export interface TxFilterState {
   search: string;
+  searchRegex: boolean;
   merchant: string;
   accountId: string;
   categoryId: string;
   documentId: string;
+  hasDocument: 'all' | 'yes' | 'no';
   month: string;
   fromDate: string;
   toDate: string;
@@ -37,10 +39,12 @@ export function createFilterStateFromIntent(
 ): TxFilterState {
   return {
     search: intent?.search ?? '',
+    searchRegex: intent?.searchRegex ?? false,
     merchant: intent?.merchant ?? '',
     accountId: intent?.accountId ?? '',
     categoryId: intent?.categoryId ?? '',
     documentId: intent?.documentId ?? '',
+    hasDocument: intent?.hasDocument ?? 'all',
     month: intent?.month ?? '',
     fromDate: intent?.fromDate ?? '',
     toDate: intent?.toDate ?? '',
@@ -95,10 +99,12 @@ export function txFilterReducer(state: TxFilterState, action: TxFilterAction): T
 export function hasActiveTxFilters(filters: TxFilterState): boolean {
   return (
     !!filters.search ||
+    filters.searchRegex ||
     !!filters.merchant ||
     !!filters.accountId ||
     !!filters.categoryId ||
     !!filters.documentId ||
+    filters.hasDocument !== 'all' ||
     !!filters.month ||
     !!filters.fromDate ||
     !!filters.toDate ||
