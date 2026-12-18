@@ -1041,6 +1041,24 @@ pub async fn commit_document(
     }
     let mut tx_db = pool.begin().await?;
 
+    // Claim the document as the first write of the transaction. This takes the
+    // SQLite write lock, so a concurrent commit of the same document (e.g. a
+    // double-click) waits, then sees the claimed status and is rejected
+    // instead of inserting paystubs/W-2s/mortgage statements a second time.
+    let claimed = sqlx::query(
+        "UPDATE documents SET status = 'committed' WHERE id = ?1 AND status <> 'committed'",
+    )
+    .bind(doc_id)
+    .execute(&mut *tx_db)
+    .await?
+    .rows_affected();
+    if claimed != 1 {
+        tx_db.rollback().await?;
+        return Err(AppError::Conflict(
+            "Document has already been committed".to_string(),
+        ));
+    }
+
     let (mut inserted, skipped) =
         commit_transactions(&mut tx_db, doc_id, account_id.as_deref(), &payload.transactions)
             .await?;
