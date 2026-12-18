@@ -366,17 +366,10 @@ pub async fn enrich_parsed_document(
             sqlx::query_as::<_, RecurringBill>("SELECT * FROM recurring_bills WHERE is_active = 1")
                 .fetch_all(pool)
                 .await?;
-        let vendor_l = bill.vendor.to_lowercase();
-        for rb in recurring {
-            let pat = if rb.vendor_pattern.is_empty() {
-                rb.name.to_lowercase()
-            } else {
-                rb.vendor_pattern.to_lowercase()
-            };
-            if vendor_l.contains(&pat) || pat.contains(&vendor_l) {
-                bill.matched_bill_id = Some(rb.id);
-                break;
-            }
+        if let Some(id) =
+            crate::services::bill_patterns::best_bill_match_for_vendor(&bill.vendor, &recurring)
+        {
+            bill.matched_bill_id = Some(id.to_string());
         }
     }
 
