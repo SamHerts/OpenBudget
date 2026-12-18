@@ -9,24 +9,9 @@ use crate::services::analytics::net_worth::NetWorthContext;
 use crate::services::analytics::{OverviewRequest, OverviewTimeframe, TimeframeSummaryItem};
 
 pub(super) fn parse_ym(month: &str) -> AppResult<(i32, u32)> {
-    let parts: Vec<&str> = month.trim().split('-').collect();
-    if parts.len() != 2 {
-        return Err(AppError::BadRequest(format!(
-            "Invalid month '{month}'. Expected YYYY-MM."
-        )));
-    }
-    let y: i32 = parts[0]
-        .parse()
-        .map_err(|_| AppError::BadRequest(format!("Invalid year in month '{month}'")))?;
-    let m: u32 = parts[1]
-        .parse()
-        .map_err(|_| AppError::BadRequest(format!("Invalid month number in '{month}'")))?;
-    if !(1..=12).contains(&m) || !(1900..=2200).contains(&y) {
-        return Err(AppError::BadRequest(format!(
-            "Out-of-range month '{month}'. Expected YYYY-MM."
-        )));
-    }
-    Ok((y, m))
+    crate::date_util::parse_ym(month).ok_or_else(|| {
+        AppError::BadRequest(format!("Invalid month '{month}'. Expected YYYY-MM."))
+    })
 }
 
 fn parse_iso_date(s: &str, field_name: &str) -> AppResult<NaiveDate> {
@@ -48,9 +33,7 @@ pub(super) fn last_day_of_month_str(month: &str) -> String {
     }
 }
 
-pub(super) fn ym_string(y: i32, m: u32) -> String {
-    format!("{y:04}-{m:02}")
-}
+pub(super) use crate::date_util::format_ym as ym_string;
 
 pub(super) fn month_span_inclusive(start_ym: &str, end_ym: &str) -> i32 {
     let (Ok((sy, sm)), Ok((ey, em))) = (parse_ym(start_ym), parse_ym(end_ym)) else {
