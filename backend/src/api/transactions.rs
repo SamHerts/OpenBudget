@@ -30,6 +30,7 @@ struct TxFilterQuery {
     account_id: Option<String>,
     category_id: Option<String>,
     document_id: Option<String>,
+    has_document: Option<bool>,
     month: Option<String>, // YYYY-MM
     from_date: Option<String>,
     to_date: Option<String>,
@@ -48,6 +49,7 @@ struct NormalizedTxFilter {
     uncategorized_only: bool,
     category_id: Option<String>,
     document_id: Option<String>,
+    has_document_code: i32,
     month: Option<String>,
     from_date: Option<String>,
     to_date: Option<String>,
@@ -76,7 +78,17 @@ impl NormalizedTxFilter {
         let raw_cat = trim_non_empty(q.category_id.as_deref());
         let uncategorized_only = raw_cat.as_deref() == Some("__uncategorized__");
         let category_id = if uncategorized_only { None } else { raw_cat };
-        let document_id = trim_non_empty(q.document_id.as_deref());
+        let raw_doc = trim_non_empty(q.document_id.as_deref());
+        let (document_id, has_document_code) = if raw_doc.as_deref() == Some("__none__") {
+            (None, -1)
+        } else {
+            let code = match q.has_document {
+                Some(true) => 1,
+                Some(false) => -1,
+                None => 0,
+            };
+            (raw_doc, code)
+        };
         let month = trim_non_empty(q.month.as_deref());
         let from_date = trim_non_empty(q.from_date.as_deref());
         let to_date = trim_non_empty(q.to_date.as_deref());
@@ -121,6 +133,7 @@ impl NormalizedTxFilter {
             uncategorized_only,
             category_id,
             document_id,
+            has_document_code,
             month,
             from_date,
             to_date,
@@ -142,6 +155,7 @@ struct TransactionsPage {
     total: i64,
     total_inflow_cents: i64,
     total_outflow_cents: i64,
+    missing_document_count: i64,
 }
 
 #[derive(Serialize)]
@@ -198,6 +212,7 @@ const TX_FILTER_WHERE: &str = r#"
           AND (?12 IS NULL OR ABS(t.amount_cents) >= ?12)
           AND (?13 IS NULL OR ABS(t.amount_cents) <= ?13)
           AND (?14 IS NULL OR t.document_id = ?14)
+          AND (?15 = 0 OR (?15 > 0 AND t.document_id IS NOT NULL) OR (?15 < 0 AND t.document_id IS NULL))
 "#;
 
 fn bind_tx_filter<'q, O>(
@@ -219,6 +234,7 @@ fn bind_tx_filter<'q, O>(
         .bind(f.min_amount_cents)
         .bind(f.max_amount_cents)
         .bind(&f.document_id)
+        .bind(f.has_document_code)
 }
 
 async fn list_transactions(
@@ -245,7 +261,7 @@ async fn list_transactions(
         LEFT JOIN documents d ON d.id = t.document_id
         {TX_FILTER_WHERE}
         ORDER BY {sort}
-        LIMIT ?15 OFFSET ?16
+        LIMIT ?16 OFFSET ?17
         "#,
         sort = f.sort_order
     );
@@ -261,13 +277,14 @@ async fn list_transactions(
         SELECT
             COUNT(*),
             COALESCE(SUM(CASE WHEN t.amount_cents > 0 AND t.is_transfer = 0 THEN t.amount_cents ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN t.amount_cents < 0 AND t.is_transfer = 0 THEN -t.amount_cents ELSE 0 END), 0)
+            COALESCE(SUM(CASE WHEN t.amount_cents < 0 AND t.is_transfer = 0 THEN -t.amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN t.document_id IS NULL THEN 1 ELSE 0 END), 0)
         FROM transactions t
         {TX_FILTER_WHERE}
         "#
     );
 
-    let (total, total_inflow, total_outflow): (i64, i64, i64) =
+    let (total, total_inflow, total_outflow, missing_document_count): (i64, i64, i64, i64) =
         bind_tx_filter(sqlx::query_as(&totals_sql), &f)
             .fetch_one(&state.pool)
             .await?;
@@ -277,6 +294,7 @@ async fn list_transactions(
         total,
         total_inflow_cents: total_inflow,
         total_outflow_cents: total_outflow,
+        missing_document_count,
     }))
 }
 
