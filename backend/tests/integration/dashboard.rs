@@ -211,3 +211,73 @@ async fn test_dashboard_overview_timeframes() {
     let (st, _) = app.get_json("/api/v1/transactions?direction=sideways").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+/// Merchant refunds in a real expense category reduce that category's spending instead of
+/// counting as income; uncategorized inflows stay income because they may be genuine.
+#[tokio::test]
+async fn test_overview_nets_refunds_against_spending() {
+    let app = setup_authenticated_app().await;
+    let acct_id = app
+        .seed_account("Rewards Card", "Chase", "credit_card", 0)
+        .await;
+    let shopping = app.category_id("Shopping").await;
+    let salary = app.category_id("Income / Salary").await;
+    let uncategorized = app.category_id("Uncategorized").await;
+
+    for tx in [
+        SeedTx::new(&acct_id, "2026-11-03", "PAYROLL", 500_000).category(&salary),
+        SeedTx::new(&acct_id, "2026-11-05", "AMAZON", -50_000).category(&shopping),
+        SeedTx::new(&acct_id, "2026-11-12", "AMAZON RETURN", 20_000).category(&shopping),
+        SeedTx::new(&acct_id, "2026-11-20", "IRS TREAS TAX REF", 10_000).category(&uncategorized),
+        SeedTx::new(&acct_id, "2026-11-21", "UNKNOWN DEPOSIT", 5_000),
+    ] {
+        app.seed_tx(tx).await;
+    }
+
+    let (status, ov) = app
+        .get_json("/api/v1/dashboard/overview?timeframe=month&month=2026-11")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // Salary + uncategorized inflows; the Shopping refund is not income.
+    assert_eq!(ov["income_cents"], 515_000);
+    // $500 purchase minus $200 refund.
+    assert_eq!(ov["spending_cents"], 30_000);
+    assert_eq!(ov["net_savings_cents"], 485_000);
+
+    let cats = ov["spending_by_category"].as_array().unwrap();
+    assert_eq!(cats.len(), 1);
+    assert_eq!(cats[0]["category_name"], "Shopping");
+    assert_eq!(cats[0]["spent_cents"], 30_000);
+
+    let merchants = ov["top_merchants"].as_array().unwrap();
+    assert_eq!(merchants.len(), 1, "refund-only merchants are not top spenders");
+    assert_eq!(merchants[0]["merchant"], "AMAZON");
+
+    let trend = ov["monthly_trends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["month"] == "2026-11")
+        .expect("Nov trend point");
+    assert_eq!(trend["income_cents"], 515_000);
+    assert_eq!(trend["spending_cents"], 30_000);
+
+    // Transactions summary charts follow the same rule; raw Inflow/Outflow stay sign-based.
+    let (status, summary) = app
+        .get_json("/api/v1/transactions/summary?month=2026-11")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary["total_inflow_cents"], 535_000);
+    assert_eq!(summary["total_outflow_cents"], 50_000);
+    assert_eq!(summary["by_month"][0]["income_cents"], 515_000);
+    assert_eq!(summary["by_month"][0]["spending_cents"], 30_000);
+
+    // The in-memory regex-search path uses the same rule.
+    let (status, summary) = app
+        .get_json("/api/v1/transactions/summary?month=2026-11&search=AMAZON&search_regex=true")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary["total_inflow_cents"], 20_000);
+    assert_eq!(summary["by_month"][0]["income_cents"], 0);
+    assert_eq!(summary["by_month"][0]["spending_cents"], 30_000);
+}

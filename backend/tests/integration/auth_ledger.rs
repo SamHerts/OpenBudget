@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use homebudget::services::ingestion::ingest_file_bytes;
 use homebudget::watcher::scan_inbox_once;
 
-use crate::common::setup_app;
+use crate::common::{setup_app, setup_authenticated_app};
 
 #[tokio::test]
 async fn test_full_auth_ledger_ingestion_and_ha_flow() {
@@ -117,4 +117,58 @@ async fn test_full_auth_ledger_ingestion_and_ha_flow() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ha_body["pending_inbox_documents"], 1);
     assert_eq!(ha_body["total_liabilities_dollars"], 1500.0);
+}
+
+/// Snapshot dates are validated on write, and a malformed date already stored (e.g. from
+/// before validation existed) no longer panics the Net Worth views.
+#[tokio::test]
+async fn test_snapshot_dates_validated_and_malformed_rows_do_not_panic() {
+    let app = setup_authenticated_app().await;
+    let acct_id = app
+        .seed_account("Savings", "Ally", "savings", 100_000)
+        .await;
+
+    for bad in ["123456é", "2026-02-30", "11/05/2026"] {
+        let (status, _) = app
+            .post_json(
+                &format!("/api/v1/accounts/{acct_id}/snapshots"),
+                json!({ "snapshot_date": bad, "balance_cents": 1 }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        let (status, _) = app
+            .post_json(
+                "/api/v1/accounts/check-in",
+                json!({ "snapshot_date": bad, "entries": [] }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "check-in {bad}");
+    }
+
+    let (status, _) = app
+        .post_json(
+            &format!("/api/v1/accounts/{acct_id}/snapshots"),
+            json!({ "snapshot_date": "2026-11-30", "balance_cents": 120_000 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Legacy malformed row written directly; byte 7 splits the multibyte char.
+    sqlx::query(
+        "INSERT INTO balance_snapshots (id, account_id, snapshot_date, balance_cents, source, notes)
+         VALUES ('legacy-bad', ?1, '123456é', 5, 'manual', '')",
+    )
+    .bind(&acct_id)
+    .execute(app.pool())
+    .await
+    .unwrap();
+
+    let (status, _) = app.get_json("/api/v1/dashboard/net-worth").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = app
+        .get_json("/api/v1/dashboard/overview?timeframe=all&month=2026-11")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = app.get_json("/api/v1/investments/overview").await;
+    assert_eq!(status, StatusCode::OK);
 }
