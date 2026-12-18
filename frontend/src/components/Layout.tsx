@@ -3,7 +3,6 @@ import {
   ArrowLeftRight,
   CalendarClock,
   FileSpreadsheet,
-  FolderOpen,
   Home,
   Inbox,
   Landmark,
@@ -42,7 +41,7 @@ interface LayoutProps {
 
 const navItems: { key: PageKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-  { key: 'inbox', label: 'Inbox', icon: Inbox },
+  { key: 'documents', label: 'Documents', icon: Inbox },
   { key: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { key: 'networth', label: 'Net Worth', icon: TrendingUp },
   { key: 'investments', label: 'Investments', icon: PieChart },
@@ -50,7 +49,6 @@ const navItems: { key: PageKey; label: string; icon: React.ComponentType<{ class
   { key: 'paystubs', label: 'Paystubs', icon: FileSpreadsheet },
   { key: 'taxes', label: 'Taxes', icon: Landmark },
   { key: 'bills', label: 'Recurring Bills', icon: CalendarClock },
-  { key: 'documents', label: 'Source Documents', icon: FolderOpen },
   { key: 'rules', label: 'Rules & Budgets', icon: SlidersHorizontal },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -90,7 +88,7 @@ export function Layout({
       <div className="space-y-2 px-3 pb-3">
         <button
           onClick={() => {
-            onNavigate('inbox');
+            onNavigate('documents');
             setMobileOpen(false);
           }}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-600/30 transition hover:bg-indigo-500"
@@ -141,7 +139,7 @@ export function Layout({
                 <Icon className="h-4 w-4" />
                 {item.label}
               </span>
-              {item.key === 'inbox' && pendingInboxCount > 0 && (
+              {item.key === 'documents' && pendingInboxCount > 0 && (
                 <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white">
                   {pendingInboxCount}
                 </span>

@@ -372,7 +372,7 @@ export function MortgagePage({
           {onNavigate && (
             <button
               type="button"
-              onClick={() => onNavigate('inbox')}
+              onClick={() => onNavigate('documents')}
               className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-500 hover:bg-indigo-500/20 dark:text-indigo-300"
             >
               <Upload className="h-4 w-4" />
@@ -421,7 +421,7 @@ export function MortgagePage({
             {onNavigate && (
               <button
                 type="button"
-                onClick={() => onNavigate('inbox')}
+                onClick={() => onNavigate('documents')}
                 className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
               >
                 <Upload className="h-4 w-4" />

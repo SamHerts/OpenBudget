@@ -2,7 +2,6 @@ import type { TransactionChartMode, TransactionSortBy } from './ledger';
 
 export type PageKey =
   | 'dashboard'
-  | 'inbox'
   | 'transactions'
   | 'networth'
   | 'investments'
@@ -84,9 +83,12 @@ export interface InvestmentsViewIntent {
   accountId?: string;
 }
 
+export type DocumentsStatusTab = 'needs_review' | 'committed' | 'discarded' | 'all';
+
 export interface DocumentsViewIntent {
   documentKind?: string;
-  status?: 'all' | 'staged' | 'committed' | 'error' | 'discarded';
+  /** `staged` / `error` are accepted for deep links and land on the Needs Review tab. */
+  status?: DocumentsStatusTab | 'staged' | 'error';
   search?: string;
   documentId?: string;
 }
@@ -103,11 +105,6 @@ export interface PaystubsViewIntent {
   chartMode?: 'breakdown' | 'trend';
   section?: 'kpis' | 'chart' | 'history';
   highlightPaystubId?: string;
-}
-
-export interface InboxViewIntent {
-  status?: 'staged' | 'committed' | 'error';
-  documentId?: string;
 }
 
 export type DashboardHighlightSection =

@@ -2,7 +2,6 @@ import { currentMonthKey, monthEndDate, monthStartDate, shiftMonthKey } from './
 import type {
   BillsViewIntent,
   DocumentsViewIntent,
-  InboxViewIntent,
   InvestmentsViewIntent,
   MortgageViewIntent,
   NetWorthViewIntent,
@@ -37,7 +36,6 @@ export interface NavSnapshot {
   billsIntent: BillsViewIntent | null;
   paystubsIntent: PaystubsViewIntent | null;
   rulesTab: RulesTabKey;
-  inboxIntent: InboxViewIntent | null;
   documentsIntent: DocumentsViewIntent | null;
 }
 
@@ -55,7 +53,6 @@ export type NavAction =
   | { type: 'OPEN_TRANSACTIONS'; intent?: TransactionsFilterIntent }
   | { type: 'OPEN_BILLS'; month?: string }
   | { type: 'OPEN_RULES'; tab?: RulesTabKey }
-  | { type: 'OPEN_INBOX'; intent?: InboxViewIntent }
   | { type: 'OPEN_DOCUMENTS'; intent?: DocumentsViewIntent }
   | { type: 'EXECUTE_AI_ACTION'; action: UiNavigationAction; recordUndo: boolean }
   | { type: 'UNDO' }
@@ -72,7 +69,6 @@ export function createInitialNavState(): NavState {
     billsIntent: null,
     paystubsIntent: null,
     rulesTab: 'rules',
-    inboxIntent: null,
     documentsIntent: null,
     intentVersion: 0,
     undoStack: [],
@@ -90,7 +86,6 @@ function takeSnapshot(state: NavState): NavSnapshot {
     billsIntent: state.billsIntent,
     paystubsIntent: state.paystubsIntent,
     rulesTab: state.rulesTab,
-    inboxIntent: state.inboxIntent,
     documentsIntent: state.documentsIntent,
   };
 }
@@ -119,6 +114,7 @@ export function spotlightTargetsForAction(action: UiNavigationAction): (string |
     case 'investments':
       return [action.section ? `investments-${action.section}` : 'investments-kpis'];
     case 'documents':
+    case 'inbox':
       return [
         action.document_id ? `document-${action.document_id}` : 'documents-list',
       ];
@@ -167,9 +163,6 @@ export function navReducer(state: NavState, msg: NavAction): NavState {
       } else if (msg.page === 'rules') {
         next.rulesTab = 'rules';
         next.intentVersion = state.intentVersion + 1;
-      } else if (msg.page === 'inbox') {
-        next.inboxIntent = null;
-        next.intentVersion = state.intentVersion + 1;
       } else if (msg.page === 'documents') {
         next.documentsIntent = null;
         next.intentVersion = state.intentVersion + 1;
@@ -204,14 +197,6 @@ export function navReducer(state: NavState, msg: NavAction): NavState {
         ...state,
         activePage: 'rules',
         rulesTab: msg.tab ?? 'rules',
-        intentVersion: state.intentVersion + 1,
-      };
-
-    case 'OPEN_INBOX':
-      return {
-        ...state,
-        activePage: 'inbox',
-        inboxIntent: msg.intent ?? null,
         intentVersion: state.intentVersion + 1,
       };
 
@@ -369,12 +354,16 @@ export function navReducer(state: NavState, msg: NavAction): NavState {
             rulesTab: action.tab ?? 'rules',
           };
         case 'inbox':
+          // The review queue lives on the Documents page.
           return {
             ...state,
             undoStack,
-            activePage: 'inbox',
+            activePage: 'documents',
             intentVersion: nextVersion,
-            inboxIntent: { status: action.status, documentId: action.document_id },
+            documentsIntent: {
+              status: action.status ?? 'needs_review',
+              documentId: action.document_id,
+            },
           };
       }
     }

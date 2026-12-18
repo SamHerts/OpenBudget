@@ -12,7 +12,6 @@ import type {
   AiStatus,
   AuthStatus,
   DocumentsViewIntent,
-  InboxViewIntent,
   OverviewViewState,
   PageKey,
   RulesTabKey,
@@ -30,7 +29,6 @@ const AiAssistantDrawer = lazy(() =>
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
 );
-const InboxPage = lazy(() => import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })));
 const TransactionsPage = lazy(() =>
   import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage }))
 );
@@ -175,10 +173,6 @@ export function App() {
     dispatchNav({ type: 'OPEN_RULES', tab });
   }, []);
 
-  const openInbox = useCallback((intent?: InboxViewIntent) => {
-    dispatchNav({ type: 'OPEN_INBOX', intent });
-  }, []);
-
   const openDocuments = useCallback((intent?: DocumentsViewIntent) => {
     dispatchNav({ type: 'OPEN_DOCUMENTS', intent });
   }, []);
@@ -292,14 +286,6 @@ export function App() {
               onDataChanged={refreshShellState}
             />
           )}
-          {nav.activePage === 'inbox' && (
-            <InboxPage
-              initialStatus={nav.inboxIntent?.status}
-              initialDocumentId={nav.inboxIntent?.documentId}
-              intentVersion={nav.intentVersion}
-              onDataChanged={refreshShellState}
-            />
-          )}
           {nav.activePage === 'transactions' && (
             <TransactionsPage
               filterIntent={nav.txIntent}
@@ -351,7 +337,7 @@ export function App() {
               viewIntent={nav.documentsIntent}
               intentVersion={nav.intentVersion}
               onOpenTransactions={openTransactions}
-              onOpenInbox={openInbox}
+              pendingCount={pendingInboxCount}
               onNavigate={handleNavigate}
               onDataChanged={refreshShellState}
             />

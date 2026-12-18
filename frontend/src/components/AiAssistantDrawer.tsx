@@ -96,7 +96,7 @@ const STARTER_PROMPTS_BY_PAGE: Record<PageKey, string[]> = {
     'Which bills are still unpaid or overdue this month?',
   ],
   documents: [
-    'How many documents are waiting in my inbox right now?',
+    'How many documents are waiting for review right now?',
     'What is my latest mortgage statement balance and date?',
     'Summarize my spending and savings rate for the current month',
     'Show my W-2 and 1040 tax summary',
@@ -106,12 +106,6 @@ const STARTER_PROMPTS_BY_PAGE: Record<PageKey, string[]> = {
     'What are my total monthly category budget targets?',
     'Which spending categories are closest to or over budget?',
     'Show me my top spending categories over the last 3 months',
-  ],
-  inbox: [
-    'How many documents are waiting in my inbox?',
-    'Summarize my spending and savings rate for the current month',
-    'What is my current net worth?',
-    'Are there any overdue bills this month?',
   ],
   settings: [
     'Give me a complete snapshot of my finances right now',
