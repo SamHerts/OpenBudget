@@ -248,3 +248,79 @@ where
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sha256_hex_matches_known_vector_and_is_deterministic() {
+        let digest = sha256_hex("abc");
+        assert_eq!(
+            digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(digest, sha256_hex("abc"));
+        assert_ne!(digest, sha256_hex("abcd"));
+    }
+
+    #[test]
+    fn test_generate_random_token_has_prefix_entropy_and_uniqueness() {
+        let s1 = generate_random_token("hbs_");
+        let s2 = generate_random_token("hbs_");
+        let api = generate_random_token("hbt_");
+
+        assert!(s1.starts_with("hbs_"));
+        assert!(api.starts_with("hbt_"));
+        // 32 random bytes base64url (no pad) = 43 characters + 4-char prefix
+        assert_eq!(s1.len(), 4 + 43);
+        assert_eq!(api.len(), 4 + 43);
+        assert_ne!(s1, s2);
+    }
+
+    #[test]
+    fn test_cookie_builders_set_security_attributes() {
+        let secure_session = build_session_cookie("hbs_token123".to_string(), true);
+        assert_eq!(secure_session.name(), SESSION_COOKIE_NAME);
+        assert_eq!(secure_session.value(), "hbs_token123");
+        assert_eq!(secure_session.path(), Some("/"));
+        assert_eq!(secure_session.http_only(), Some(true));
+        assert_eq!(secure_session.same_site(), Some(SameSite::Lax));
+        assert_eq!(secure_session.secure(), Some(true));
+        assert_eq!(
+            secure_session.max_age(),
+            Some(time::Duration::days(SESSION_TTL_DAYS))
+        );
+
+        let insecure_session = build_session_cookie("hbs_token123".to_string(), false);
+        assert_eq!(insecure_session.secure(), Some(false));
+
+        let logout = build_logout_cookie(true);
+        assert_eq!(logout.name(), SESSION_COOKIE_NAME);
+        assert_eq!(logout.value(), "");
+        assert_eq!(logout.path(), Some("/"));
+        assert_eq!(logout.http_only(), Some(true));
+        assert_eq!(logout.same_site(), Some(SameSite::Lax));
+        assert_eq!(logout.secure(), Some(true));
+        assert_eq!(logout.max_age(), Some(time::Duration::seconds(0)));
+    }
+
+    #[test]
+    fn test_password_validation_and_malformed_hash_rejection() {
+        for short in ["", "1234567", "short!"] {
+            let err = hash_password(short).expect_err("short password must fail");
+            assert!(
+                matches!(err, AppError::BadRequest(_)),
+                "expected BadRequest for '{short}', got {err:?}"
+            );
+        }
+
+        // Malformed / non-PHC stored hashes must never panic or verify true
+        assert!(!verify_password("supersecurepassword", ""));
+        assert!(!verify_password("supersecurepassword", "plaintext-not-phc"));
+        assert!(!verify_password(
+            "supersecurepassword",
+            "$argon2id$corrupted-hash"
+        ));
+    }
+}
