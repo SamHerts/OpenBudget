@@ -1,6 +1,7 @@
 import type {
   BillFrequency,
   BillStatusItem,
+  BillVendorMatchType,
   CreateBillPayload,
   DiscoveredBillCandidate,
   RecurringBill,
@@ -9,6 +10,7 @@ import type {
 export interface BillFormState {
   name: string;
   vendor_pattern: string;
+  vendor_match_type: BillVendorMatchType;
   expected_amount_cents: number;
   offset_cents: number;
   offset_pattern: string;
@@ -117,9 +119,18 @@ export function frequencyMeta(raw?: string | null): FrequencyMeta {
   return FREQUENCY_META[normalizeFrequency(raw)];
 }
 
+export function normalizeVendorMatchType(raw?: string | null): BillVendorMatchType {
+  const m = (raw || 'contains').trim().toLowerCase();
+  if (m === 'starts_with' || m === 'exact' || m === 'regex') {
+    return m;
+  }
+  return 'contains';
+}
+
 export const EMPTY_BILL_FORM: BillFormState = {
   name: '',
   vendor_pattern: '',
+  vendor_match_type: 'contains',
   expected_amount_cents: 0,
   offset_cents: 0,
   offset_pattern: '',
@@ -140,6 +151,7 @@ export function buildCandidateDraft(c: DiscoveredBillCandidate): CandidateDraft 
     selected: c.confidence >= 0.78,
     name: c.suggested_name,
     vendor_pattern: c.vendor_pattern,
+    vendor_match_type: normalizeVendorMatchType(c.vendor_match_type),
     expected_amount_cents: c.expected_amount_cents,
     offset_cents: c.offset_cents,
     offset_pattern: c.offset_pattern,
@@ -162,6 +174,7 @@ export function billToFormState(
   return {
     name: bill.name,
     vendor_pattern: bill.vendor_pattern,
+    vendor_match_type: normalizeVendorMatchType(bill.vendor_match_type),
     expected_amount_cents: bill.expected_amount_cents,
     offset_cents: bill.offset_cents,
     offset_pattern: bill.offset_pattern,
@@ -200,6 +213,7 @@ export function billFormToPayload(
   return {
     name,
     vendor_pattern,
+    vendor_match_type: normalizeVendorMatchType(form.vendor_match_type),
     expected_amount_cents: form.expected_amount_cents,
     offset_cents: Math.max(0, form.offset_cents),
     offset_pattern: form.offset_pattern.trim(),

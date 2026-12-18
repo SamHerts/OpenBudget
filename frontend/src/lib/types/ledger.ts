@@ -404,10 +404,13 @@ export interface PaystubYtdSummary {
   take_home_rate_pct: number;
 }
 
+export type BillVendorMatchType = 'contains' | 'starts_with' | 'exact' | 'regex';
+
 export interface RecurringBill {
   id: string;
   name: string;
   vendor_pattern: string;
+  vendor_match_type: BillVendorMatchType;
   category_id: string | null;
   account_id: string | null;
   expected_amount_cents: number;
@@ -470,6 +473,7 @@ export interface DiscoveredBillCandidate {
   fingerprint: string;
   suggested_name: string;
   vendor_pattern: string;
+  vendor_match_type: BillVendorMatchType;
   expected_amount_cents: number;
   offset_cents: number;
   offset_pattern: string;
@@ -749,6 +753,7 @@ export interface CreatePaystubPayload {
 export interface CreateBillPayload {
   name: string;
   vendor_pattern?: string;
+  vendor_match_type?: BillVendorMatchType;
   category_id?: string | null;
   account_id?: string | null;
   expected_amount_cents: number;
@@ -765,6 +770,7 @@ export interface CreateBillPayload {
 export interface UpdateBillPayload {
   name?: string;
   vendor_pattern?: string;
+  vendor_match_type?: BillVendorMatchType;
   category_id?: string | null;
   account_id?: string | null;
   expected_amount_cents?: number;
@@ -777,6 +783,46 @@ export interface UpdateBillPayload {
   is_active?: boolean;
   notes?: string;
   anchor_date?: string | null;
+}
+
+export interface BillPatternMatchTx {
+  id: string;
+  tx_date: string;
+  merchant: string;
+  raw_description: string;
+  amount_cents: number;
+  account_id: string;
+  account_name: string;
+}
+
+export interface PreviewBillPatternPayload {
+  vendor_pattern: string;
+  vendor_match_type: BillVendorMatchType;
+  account_id?: string | null;
+  limit?: number;
+}
+
+export interface PreviewBillPatternResponse {
+  valid: boolean;
+  error: string | null;
+  matched_count: number;
+  distinct_merchants: string[];
+  matches: BillPatternMatchTx[];
+  skipped_transfer_count: number;
+  skipped_transfers: BillPatternMatchTx[];
+}
+
+export interface GenerateBillPatternPayload {
+  transaction_ids: string[];
+  account_id?: string | null;
+}
+
+export interface GenerateBillPatternResponse {
+  pattern: string;
+  vendor_match_type: BillVendorMatchType;
+  branches: string[];
+  selected_count: number;
+  preview: PreviewBillPatternResponse;
 }
 
 export interface CreateMortgagePayload {

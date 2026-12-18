@@ -30,6 +30,8 @@ import type {
   DocumentRecord,
   DocumentVaultQueryParams,
   DocumentVaultResponse,
+  GenerateBillPatternPayload,
+  GenerateBillPatternResponse,
   InvestmentHolding,
   InvestmentsOverviewResponse,
   InvestmentStatement,
@@ -44,6 +46,8 @@ import type {
   ParserProfile,
   Paystub,
   PaystubYtdSummary,
+  PreviewBillPatternPayload,
+  PreviewBillPatternResponse,
   ProjectionSettingsPayload,
   RecurringBill,
   ReparseDocumentPayload,
@@ -300,6 +304,16 @@ export const api = {
     request<RecurringBill>('/bills', { method: 'POST', body: JSON.stringify(body) }),
   bulkCreateBills: (bills: CreateBillPayload[]) =>
     request<RecurringBill[]>('/bills/bulk', { method: 'POST', body: JSON.stringify({ bills }) }),
+  previewBillPattern: (body: PreviewBillPatternPayload) =>
+    request<PreviewBillPatternResponse>('/bills/pattern/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  generateBillPattern: (body: GenerateBillPatternPayload) =>
+    request<GenerateBillPatternResponse>('/bills/pattern/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   discoverBills: () => request<DiscoverBillsResponse>('/bills/discover'),
   dismissBillCandidate: (fingerprint: string) =>
     request<{ ok: boolean; dismissed_count: number }>('/bills/discover/dismiss', {

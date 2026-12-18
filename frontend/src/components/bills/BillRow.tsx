@@ -166,8 +166,15 @@ export function BillRow({
           {item.bill.vendor_pattern && (
             <>
               <span>•</span>
+              {item.bill.vendor_match_type && item.bill.vendor_match_type !== 'contains' && (
+                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-indigo-500 dark:text-indigo-400">
+                  {item.bill.vendor_match_type}
+                </span>
+              )}
               <span className="font-mono text-[10px] text-slate-400">
-                &ldquo;{item.bill.vendor_pattern}&rdquo;
+                {item.bill.vendor_match_type === 'regex'
+                  ? `/${item.bill.vendor_pattern}/`
+                  : `“${item.bill.vendor_pattern}”`}
               </span>
             </>
           )}
@@ -305,11 +312,14 @@ export function BillRow({
               onClick={() =>
                 onOpenTransactions({
                   search: item.bill.vendor_pattern.trim() || item.bill.name,
+                  searchRegex: item.bill.vendor_match_type === 'regex',
                   accountId: item.bill.account_id ?? undefined,
                   includeTransfers: false,
                   contextTitle: `Bill History: ${item.bill.name}`,
                   contextSubtitle: item.bill.vendor_pattern
-                    ? `Matching "${item.bill.vendor_pattern}"`
+                    ? item.bill.vendor_match_type === 'regex'
+                      ? `Regex /${item.bill.vendor_pattern}/`
+                      : `Matching "${item.bill.vendor_pattern}"`
                     : undefined,
                   returnTo: 'bills',
                   returnLabel: 'Back to Bills',

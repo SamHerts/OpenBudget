@@ -1,13 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { BadgePercent, CalendarClock } from 'lucide-react';
 import { formatMoney } from '../../lib/format';
 import type { Account, BillFrequency, Category } from '../../lib/types';
 import { Modal } from '../Modal';
 import { IntegerInput, MoneyInput } from '../MoneyInput';
+import { BillPatternEditor } from './BillPatternEditor';
 import {
   describeBillSchedule,
   frequencyMeta,
   normalizeFrequency,
+  normalizeVendorMatchType,
   parseIsoParts,
   type BillFormState,
 } from './types';
@@ -37,12 +39,14 @@ export function BillFormModal({
   onClose,
   onSubmit,
 }: BillFormModalProps) {
+  const [patternInvalid, setPatternInvalid] = useState(false);
   const freq = normalizeFrequency(form.frequency);
   const meta = frequencyMeta(freq);
   const previewNet = Math.max(0, form.expected_amount_cents - Math.max(0, form.offset_cents));
   const monthlyEq = Math.round(previewNet * meta.monthlyFactor);
   const isMonthly = freq === 'monthly';
   const scheduleSummary = describeBillSchedule(freq, form.due_day, form.anchor_date);
+  const selectedAccountName = accounts.find((a) => a.id === form.account_id)?.name;
 
   const handleFrequencyChange = (nextFreq: BillFrequency) => {
     if (nextFreq === 'monthly') {
@@ -81,6 +85,7 @@ export function BillFormModal({
       open={open}
       onClose={onClose}
       title={editing ? 'Edit Recurring Bill' : 'Add Recurring Bill'}
+      maxWidth="max-w-2xl"
     >
       <form onSubmit={onSubmit} className="space-y-4">
         {error && (
@@ -88,29 +93,33 @@ export function BillFormModal({
             {error}
           </div>
         )}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">Bill Name *</label>
-            <input
-              type="text"
-              required
-              placeholder="Peacock"
-              value={form.name}
-              onChange={(e) => onChangeForm({ ...form, name: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">Merchant Match Pattern</label>
-            <input
-              type="text"
-              placeholder="Peacock"
-              value={form.vendor_pattern}
-              onChange={(e) => onChangeForm({ ...form, vendor_pattern: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
-          </div>
+        <div>
+          <label className="mb-1 block text-xs text-slate-400">Bill Name *</label>
+          <input
+            type="text"
+            required
+            placeholder="Walmart+ Membership"
+            value={form.name}
+            onChange={(e) => onChangeForm({ ...form, name: e.target.value })}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          />
         </div>
+
+        <BillPatternEditor
+          open={open}
+          billName={form.name}
+          vendorPattern={form.vendor_pattern}
+          vendorMatchType={normalizeVendorMatchType(form.vendor_match_type)}
+          accountId={form.account_id}
+          accountName={selectedAccountName}
+          expectedAmountCents={form.expected_amount_cents}
+          onChangePattern={(vendor_pattern) => onChangeForm({ ...form, vendor_pattern })}
+          onChangeMatchType={(vendor_match_type) => onChangeForm({ ...form, vendor_match_type })}
+          onApplyGenerated={(vendor_pattern, vendor_match_type) =>
+            onChangeForm({ ...form, vendor_pattern, vendor_match_type })
+          }
+          onValidationChange={setPatternInvalid}
+        />
 
         {/* Amount + Cadence + Due Date / Day */}
         <div className="grid gap-3 sm:grid-cols-3">
@@ -306,7 +315,7 @@ export function BillFormModal({
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || patternInvalid}
             className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
           >
             {submitting ? 'Saving...' : editing ? 'Save Changes' : 'Save Bill'}
