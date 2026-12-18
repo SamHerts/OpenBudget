@@ -33,16 +33,18 @@ A bespoke, self-hosted personal finance, document ingestion, multi-timeframe spe
   - **OFX / QFX** (SGML + XML) with automatic `FITID` deduplication and ending-balance capture.
   - **PDF & Plain Text** via layout-preserving `pdftotext -layout` extraction plus customizable regex templates and descriptive filename hints (`institution`, account type, last four digits, statement period).
   - Supports **bank/credit card statements, balance statements, paystubs, monthly bills, mortgage statements, W-2 forms, and Form 1040 tax returns**.
-  - **Two Intake Channels:** Multi-file drag-and-drop in the web UI **or** drop files into the watched folder (`<DATA_DIR>/inbox`, ideal for an SMB share). Files are SHA-256 deduplicated, archived under `<DATA_DIR>/archive/YYYY/MM/`, and reviewed side-by-side before committing.
-- **Three-Tier Categorization & Rules Engine:**
+  - **Two Intake Channels & One Documents Page:** Multi-file drag-and-drop in the web UI **or** drop files into the watched folder (`<DATA_DIR>/inbox`, ideal for an SMB share). Files are SHA-256 deduplicated, archived under `<DATA_DIR>/archive/YYYY/MM/`, reviewed side-by-side before committing, and kept on the **Documents** page (Needs review / Committed / Discarded / All) with preview/download, reimport, optional cascade deletion of linked ledger records, and transaction `Doc` / `No doc` provenance filtering (`has_document=false`).
+- **Three-Tier Categorization, Rules & Budget Normalization:**
   - **Tier 1 — Deterministic Rules:** Priority-ordered `contains`, `starts_with`, `exact`, and `regex` rules with full create/edit/pause/delete UI, a built-in live pattern tester, and one-click retroactive execution across all transactions.
   - **Tier 2 — Learned Merchant Memory:** Store-number-aware normalization (e.g., `COSTCO GAS #2231` and `Costco Gas #0817` match each other without colliding with `Costco Whse`) that learns from your ledger history.
   - **Natural-Language Classification & Bulk Propagation:** Describe what a purchase was right on a transaction row to auto-bucket it; recategorizing a single transaction detects other matching transactions for that merchant and offers one-click **Apply to all matching** and **Apply & Save Rule**.
-- **Net Worth, Mortgages, Paystubs, Taxes & Recurring Bills:**
+  - **Category Budget Normalization:** Compute suggested monthly budgets from historical spending (configurable lookback window, median/average method, rounding increment, and buffer) and selectively apply them under **Rules & Budgets**.
+- **Net Worth, Investments, Mortgages, Paystubs, Taxes & Recurring Bills:**
   - **Net Worth & Accounts:** Stacked-area asset/liability history from statement snapshots or one-click **Monthly Balance Check-In**, CFPB mortgage principal/interest/escrow paydown tracking, and per-account transaction drill-down.
+  - **Investments & Retirement:** Track brokerage, 401(k), IRA, and HSA statements (including Schwab, M1, and employer retirement PDFs), holdings & asset-class/tax-bucket allocation, estimated dividend income, document sync, and interactive multi-decade retirement & contribution projection modeling (with IRS 401(k) caps, employer match formulas, and inflation adjustment).
   - **Paystubs & Taxes:** Gross → Federal/State/FICA/Medicare taxes, 401(k), HSA, and employer match tracking; W-2 and Form 1040 reconciliation against paystubs and IRS contribution limits.
-  - **Recurring Bills:** Automatic bill discovery from ledger history, auto-matching of monthly charges, credit-card reimbursement/statement-credit offsets, `>= 15%` drift anomaly alerts, and one-click mark-paid from Overview or Bills.
-- **Optional Interactive AI Assistant (Local OpenAI-Compatible or Google Gemini):** Off by default (100% deterministic local mode). Connect a **local OpenAI-compatible inference server** (Ollama, LM Studio, llama.cpp, vLLM) or **Google Gemini** in **Settings** (`Cmd/Ctrl+K`) to ask read-only questions across all sanitized household data (transactions, net worth, mortgages, bills, paystubs, taxes). All AI features (Interactive Assistant, Overview Insights, Category Rule Suggestions, and PDF Assist) route through the active provider, with SQLite computing exact integer-cent math and the assistant auto-navigating and spotlighting HomeBudget's native views and charts (including filtered Transactions Monthly/Category/Merchant charts, Mortgage P&I charts, Per-Paycheck trends, and Recurring Bills charts).
+  - **Recurring Bills:** Multi-cadence schedules (`weekly`, `biweekly`, `monthly`, `quarterly`, `semiannual`, `annual`) with schedule anchors (`anchor_date`), automatic bill discovery from ledger history, configurable vendor match modes (`contains`, `starts_with`, `exact`, `regex`), **Auto-generate Regex from Transactions** with live preview and hidden-transfer warnings, credit-card reimbursement/statement-credit offsets, `>= 15%` drift anomaly alerts, and one-click mark-paid from Overview or Recurring Bills.
+- **Optional Interactive AI Assistant (Local OpenAI-Compatible or Google Gemini):** Off by default (100% deterministic local mode). Connect a **local OpenAI-compatible inference server** (Ollama, LM Studio, llama.cpp, vLLM) or **Google Gemini** in **Settings** (`Cmd/Ctrl+K`) to ask read-only questions across all sanitized household data (transactions, net worth, investments, mortgages, bills, paystubs, taxes). All AI features (Interactive Assistant, Overview Insights, Category Rule Suggestions, and PDF Assist) route through the active provider, with SQLite computing exact integer-cent math and the assistant auto-navigating and spotlighting HomeBudget's native views and charts (including filtered Transactions Monthly/Category/Merchant charts, Investments holdings/projections, Mortgage P&I charts, Per-Paycheck trends, and Recurring Bills charts).
 - **Home Assistant Ready:** Built-in Bearer API token management (`hbt_*`) and `GET /api/v1/integrations/home-assistant/summary` with a ready-to-copy YAML snippet in **Settings**.
 
 ---
@@ -72,7 +74,11 @@ HomeBudget/
 │   │   ├── 0001_initial_schema.sql              # Core ledger, accounts, categories, rules, docs, bills, paystubs
 │   │   ├── 0002_taxes_and_mortgages.sql         # Mortgage statements, W-2s, Form 1040 returns
 │   │   ├── 0003_bill_credit_offsets.sql         # Credit card statement-credit offsets for bills
-│   │   └── 0004_documents_kind_and_cc_rule.sql  # Widened document_kind CHECK & CC payment rule upgrade
+│   │   ├── 0004_documents_kind_and_cc_rule.sql  # Widened document_kind CHECK & CC payment rule upgrade
+│   │   ├── 0005_investments_and_retirement.sql  # Investment statements, holdings, retirement projection settings
+│   │   ├── 0006_bill_schedule_anchor.sql        # Schedule anchor_date for non-monthly recurring bills
+│   │   ├── 0007_bill_semiannual_frequency.sql   # Widened recurring_bills frequency CHECK with 'semiannual'
+│   │   └── 0008_bill_vendor_match_type.sql      # Configurable vendor_match_type (contains/starts_with/exact/regex)
 │   ├── src/
 │   │   ├── main.rs                      # Entrypoint, dotenvy, tracing, inbox watcher, Axum server
 │   │   ├── lib.rs                       # AppState & shared library exports
@@ -81,22 +87,24 @@ HomeBudget/
 │   │   ├── auth.rs                      # Argon2id passwords, sessions, API tokens, extractors
 │   │   ├── error.rs                     # AppError -> HTTP JSON error responses
 │   │   ├── db/                          # SQLite init, auto-migrations, starter categories & rules, models
-│   │   ├── api/                         # Axum route handlers (dashboard, transactions, rules, inbox, bills, etc.)
-│   │   ├── services/                    # analytics/, ai/, reports.rs, ingestion.rs, bills_discovery.rs, demo.rs
+│   │   ├── api/                         # Axum route handlers (dashboard, transactions, rules, inbox, bills, investments, etc.)
+│   │   ├── services/                    # analytics/, ai/, bill_patterns.rs, bills_discovery.rs, investments.rs, reports.rs, ingestion.rs, demo.rs
 │   │   ├── parsers/                     # CSV, OFX/QFX, pdf/ layout parsers, format detector, filename hints
 │   │   ├── rules/                       # Tier 1 rule compiler, Tier 2 merchant memory, NL classifier
 │   │   ├── providers.rs                 # Extensibility descriptors for future bank-sync providers
 │   │   └── watcher.rs                   # Background polling watcher for <DATA_DIR>/inbox
 │   └── tests/
-│       └── integration_api.rs           # End-to-end API & SQLite integration tests
+│       ├── integration_api.rs           # Single-binary integration test entry point
+│       ├── common/mod.rs                # Isolated TempDir SQLite TestApp, HTTP & seed helpers
+│       └── integration/                 # Domain suites (auth_ledger, auth_security, dashboard, bills, rules_transactions, documents_mortgages, investments, ai_assistant, migrations)
 ├── frontend/
 │   ├── package.json
 │   ├── vite.config.ts                   # Dev proxy (/api -> http://127.0.0.1:8080)
 │   └── src/
 │       ├── App.tsx                      # Auth gate, lazy routes, useReducer navigation, shared AI status context
-│       ├── components/                  # Layout, AiAssistantDrawer, KpiCard, Modal, MoneyInput, charts/, dashboard/, transactions/, inbox/, bills/, rules/
-│       ├── lib/                         # Typed REST client (api.ts), types/, aiContext.tsx, navigationReducer.ts, format.ts, spotlight.ts
-│       └── pages/                       # Overview, Inbox, Transactions, Net Worth, Paystubs, Taxes, Bills, Rules, Settings
+│       ├── components/                  # Layout, AiAssistantDrawer, KpiCard, Modal, MoneyInput, charts/, dashboard/, transactions/, inbox/, investments/, bills/, rules/
+│       ├── lib/                         # Typed REST client (api.ts), types/, aiContext.tsx, navigationReducer.ts, investmentProjections.ts, format.ts, spotlight.ts
+│       └── pages/                       # Overview, Documents, Transactions, Net Worth, Investments, Mortgage, Paystubs, Taxes, Recurring Bills, Rules & Budgets, Settings
 ├── docker/
 │   ├── Dockerfile                       # Multi-stage frontend + backend + lean runtime image
 │   └── docker-compose.yml               # Production / Synology Container Manager stack
@@ -170,12 +178,12 @@ Open **http://localhost:8080**.
 1. **Create your local admin account:** On first launch (when no users exist in SQLite), HomeBudget displays the one-time setup screen (minimum 8-character password).
 2. **Explore with sample data (optional):** Click **"Load 6-Month Demo Data"** on the empty Overview screen (or in **Settings**) to seed realistic accounts, balance snapshots, transactions, recurring bills, and paystubs. You can wipe demo/financial data anytime from **Settings**.
 3. **Add accounts & ingest real documents:**
-   - Drag and drop `.csv`, `.ofx`, `.qfx`, `.pdf`, or `.txt` files into **Inbox & Staging**, **or** copy them into `./data/inbox/` (picked up automatically within `HOMEBUDGET_WATCH_INTERVAL_SECS`, default 5s).
-   - Review parsed rows side-by-side against the original document in **Inbox & Staging** and click **Commit** to write them into the ledger and record balance snapshots.
-4. **Tune rules, budgets & bills:**
-   - Edit monthly category budgets or tweak/test regex categorization rules under **Rules & Budgets**.
-   - On **Monthly Bills**, click **Auto-Find Bills** to detect recurring charges and credit-card offsets from your ledger.
-   - Use **Net Worth → Monthly Balance Check-In** to update all account balances at once.
+   - Drag and drop `.csv`, `.ofx`, `.qfx`, `.pdf`, or `.txt` files onto **Documents**, **or** copy them into `./data/inbox/` (picked up automatically within `HOMEBUDGET_WATCH_INTERVAL_SECS`, default 5s).
+   - Review parsed rows side-by-side against the original document under **Documents → Needs review** and click **Approve & commit** to write them into the ledger and record balance snapshots.
+4. **Tune rules, budgets, bills & investments:**
+   - Edit monthly category budgets, run **Normalize Budgets** from historical spending, or tweak/test regex categorization rules under **Rules & Budgets**.
+   - On **Recurring Bills**, click **Auto-Find Bills** to detect recurring charges and credit-card offsets, or use **Auto-generate from Transactions** to build resilient regex match patterns.
+   - Use **Net Worth → Monthly Balance Check-In** to update all account balances at once, **Investments** to sync retirement/brokerage statements and model long-term projections, and **Documents** to audit, reimport or download archived source files.
 
 ---
 
@@ -223,49 +231,110 @@ HomeBudget loads `.env` automatically via `dotenvy` if present in the working di
 
 ## API Overview
 
-All API routes are mounted under `/api/v1` (max request body size: **50 MB** for batch statement uploads). Except `/api/v1/health` and `/api/v1/auth/{status,setup,login}`, endpoints require an authenticated session cookie (or Bearer token on integration endpoints).
+All API routes are mounted under `/api/v1` (max request body size: **50 MB** for batch statement uploads). Except `/api/v1/health` and `/api/v1/auth/{status,setup,login,logout}`, endpoints require an authenticated session cookie (or Bearer token on integration endpoints).
 
 | Route Prefix | Purpose |
 | --- | --- |
 | `GET /api/v1/health` | Public health check (`status`, `service`, `version`) |
-| `/api/v1/auth/*` | Initial setup, login/logout, password change, Bearer API token CRUD |
+| `/api/v1/auth/*` | Initial setup, login/logout, `/me`, password change, Bearer API token CRUD & revocation |
 | `/api/v1/dashboard/overview` | Multi-timeframe overview (`?timeframe=month\|3m\|6m\|ytd\|12m\|all\|custom&month=YYYY-MM&start=...&end=...`) |
 | `/api/v1/dashboard/net-worth` | Historical net worth series (`?months=N`) |
-| `/api/v1/transactions/*` | Filterable/paginated ledger (`search`, `merchant`, `account_id`, `category_id` or `__uncategorized__`, `month`, `from_date`, `to_date`, `direction`, `min_amount_cents`, `max_amount_cents`, `sort_by`, `include_transfers`, `include_excluded`), `/summary` monthly/category/merchant rollups, single/bulk updates, similar-tx propagation |
+| `/api/v1/transactions/*` | Filterable/paginated ledger (`search`, `search_regex`, `merchant`, `account_id`, `category_id` or `__uncategorized__`, `document_id`, `has_document`, `month`, `from_date`, `to_date`, `direction`, `min_amount_cents`, `max_amount_cents`, `sort_by`, `include_transfers`, `include_excluded`), `/summary` monthly/category/merchant rollups, single/bulk updates, similar-tx propagation |
 | `/api/v1/accounts/*` | Account CRUD, balance snapshots, bulk Monthly Balance Check-In |
-| `/api/v1/categories/*` | Expense/income/transfer/savings categories and monthly budget targets |
-| `/api/v1/inbox/*` | Multi-file upload, watched folder scan, side-by-side preview, reparse, commit, discard, raw document file serving |
+| `/api/v1/categories/*` | Expense/income/transfer/savings categories, monthly budget targets, `/budget-suggestions`, and `/normalize-budgets` |
+| `/api/v1/inbox/*` | Multi-file upload, watched folder scan, `/vault` archived document browser, side-by-side preview, reparse / `/reparse-all`, account reassignment, commit, discard, optional cascade delete (`?delete_records=true`), raw document file serving |
 | `/api/v1/rules/*` | Categorization rule CRUD, retroactive rule application, natural-language purchase classifier |
 | `/api/v1/parsers/*` | Saved custom CSV column-mapping and PDF regex parser profiles |
-| `/api/v1/bills/*` | Recurring bills CRUD, auto-discovery, dismiss/reset candidates, mark paid |
+| `/api/v1/bills/*` | Recurring bills CRUD, bulk creation, auto-discovery, dismiss/reset candidates, `/pattern/preview`, `/pattern/generate` regex auto-generation, mark/unmark paid |
+| `/api/v1/investments/*` | Investments & retirement overview, document sync (`/sync-documents`), statement & holding CRUD, saved projection settings (`/projection-settings`) |
 | `/api/v1/paystubs/*` | Paystub CRUD and yearly YTD tax/401(k)/HSA summary |
 | `/api/v1/mortgages/*` | Mortgage statements CRUD and principal/interest split overview |
 | `/api/v1/taxes/*` | W-2 forms, Form 1040 returns, and yearly reconciliation overview |
 | `/api/v1/ai/*` | Unified AI status/config/model discovery (Local OpenAI-compatible or Gemini), interactive SSE assistant (`/chat`, `/chat/stream`), timeframe insights, category rule suggestions, PDF assist |
-| `/api/v1/integrations/*` | Home Assistant summary sensor endpoint, system diagnostics, demo data load/clear |
+| `/api/v1/integrations/*` | Home Assistant summary sensor endpoint (Bearer token or session), providers list, system diagnostics, demo data load/clear |
 
 ---
 
 ## Testing & Quality Checks
 
-Run backend unit & integration tests, Clippy lints, and the frontend TypeScript + Vite build:
+### Running Tests & Lints
 
 ```bash
-# Backend unit tests (parsers, rules, merchant memory, bill discovery, AI ranking)
-# + end-to-end SQLite/HTTP integration tests
+# Backend: all unit + integration tests
 cd backend
 cargo test
-cargo clippy --all-targets
 
-# Frontend TypeScript check + production bundle
+# Backend: unit tests only (fast pure-Rust tests: parsers, rules, bill engine, auth primitives, AI)
+cargo test --lib
+
+# Backend: integration tests only (single compiled binary covering HTTP + SQLite)
+cargo test --test integration_api
+
+# Backend: run a single integration domain module or test by name filter
+cargo test --test integration_api auth_security
+cargo test --test integration_api bills
+cargo test --test integration_api test_dashboard_overview_timeframes
+
+# Backend: control parallelism (useful for deterministic timing or CPU caps)
+cargo test --test integration_api -- --test-threads=4
+cargo test --test integration_api -- --test-threads=1
+
+# Backend: strict Clippy lints across library, binary, and test targets
+cargo clippy --all-targets -- -D warnings
+
+# Frontend: TypeScript typecheck + Vite production bundle
 cd ../frontend
 npm run build
 ```
 
+> **Frontend automated test suites (planned):** Vitest unit/component tests (`npm test`) and Playwright E2E smoke tests (`npm run test:e2e`) are tracked in [`Test_Refactor.md`](Test_Refactor.md) (`T7`, `T10`, `T11`). Until those tasks land, `npm run build` (`tsc --noEmit && vite build`) is the primary frontend verification command.
+
+### CPU-Friendly Local Builds & Test Runs
+
+Compiling Rust or running parallel test suites can saturate all CPU cores on a workstation. To keep desktop apps responsive on Linux, pin worker cores and lower CPU/I/O priority (and cap test threads / Cargo build jobs):
+
+```bash
+# Example on a 12-core machine: cap to 7 cores (<= ~58% CPU) with low scheduling & I/O priority
+taskset -c 0-6 nice -n 15 ionice -c 3 bash -c 'cd backend && CARGO_BUILD_JOBS=4 cargo test -- --test-threads=4'
+taskset -c 0-6 nice -n 15 ionice -c 3 bash -c 'cd backend && CARGO_BUILD_JOBS=4 cargo clippy --all-targets -- -D warnings'
+taskset -c 0-6 nice -n 15 ionice -c 3 bash -c 'cd frontend && UV_THREADPOOL_SIZE=4 npm run build'
+```
+
+### How Backend Integration Tests Work
+
+All integration tests compile into one binary ([`backend/tests/integration_api.rs`](backend/tests/integration_api.rs)) to keep Rust link times fast while organizing suites by domain under `backend/tests/integration/`:
+
+- **Full SQLite isolation:** Every test creates its own [`TestApp`](backend/tests/common/mod.rs) backed by a fresh `TempDir` SQLite database initialized via `homebudget::db::init_db` (applying all embedded migrations `0001`–`0008` and starter category/rule seeds) and dispatches HTTP requests directly through the production Axum router via `tower::ServiceExt::oneshot`. Tests share zero mutable state and run safely in parallel.
+- **Fast auth vs. real Argon2:**
+  - Non-auth tests call `setup_authenticated_app()`, which inserts a user row and real session token directly into SQLite (avoiding ~300–350ms debug-mode Argon2 hashing per test while still exercising the real `AuthUser` session cookie extractor on every request).
+  - Auth & security tests (`auth_ledger.rs`, `auth_security.rs`) call `setup_app()` and hit `/api/v1/auth/setup`, `/auth/login`, and `/auth/password` so real Argon2id hashing and `Set-Cookie` headers stay covered end to end.
+- **Shared HTTP & fixture helpers:** `TestApp` provides typed JSON/raw helpers (`get_json`, `post_json`, `patch_json`, `put_json`, `delete_json`, `get_bearer_json`, `get_raw`, `post_raw`) plus fixture builders (`seed_account`, `seed_tx`, `category_id`).
+
+#### Adding a New Integration Test Module
+
+1. Create `backend/tests/integration/<domain>.rs` with a `//!` module doc header and `#[tokio::test]` functions using helpers from `crate::common::*`:
+   ```rust
+   //! Integration tests for <domain>.
+
+   use axum::http::StatusCode;
+   use crate::common::setup_authenticated_app;
+
+   #[tokio::test]
+   async fn test_example() {
+       let app = setup_authenticated_app().await;
+       let (status, body) = app.get_json("/api/v1/accounts").await;
+       assert_eq!(status, StatusCode::OK);
+       assert!(body.is_array());
+   }
+   ```
+2. Register `mod <domain>;` in [`backend/tests/integration/mod.rs`](backend/tests/integration/mod.rs).
+3. Run your new suite directly: `cargo test --test integration_api <domain>`.
+
 ### Database Schema Changes
 
-- Add new SQL migrations sequentially under `backend/migrations/` (e.g., `0005_my_change.sql`).
+- Add new SQL migrations sequentially under `backend/migrations/` (e.g., `0009_my_change.sql`).
 - Migrations are embedded at compile time via `sqlx::migrate!("./migrations")` and execute automatically when the server starts or tests initialize a fresh temporary SQLite database.
+- Treat applied migrations as **append-only**: never edit or delete an already-applied migration file, because `sqlx` validates applied versions and SHA-384 checksums against `_sqlx_migrations` on startup. To modify or undo a previous change, add a new forward migration.
 
 ---
 
