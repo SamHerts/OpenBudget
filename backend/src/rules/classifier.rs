@@ -515,7 +515,12 @@ pub fn classify_purchase_description(
                 ("atm fee", 4.8),
                 ("wire fee", 4.8),
                 ("late fee", 4.8),
-                ("annual fee", 4.8),
+                ("credit card fee", 5.5),
+                ("annual membership fee", 5.5),
+                ("annual fee", 5.5),
+                ("card fee", 5.0),
+                ("membership fee", 4.8),
+                ("foreign transaction fee", 5.0),
                 ("irs", 4.8),
                 ("cpa", 4.8),
                 ("accountant", 4.5),
@@ -581,8 +586,23 @@ pub fn classify_purchase_description(
     };
 
     // 1. Score directly against the user's own category names (supports ANY custom category like "Pets", "Kids", "Homelab"!)
+    //    For transfer categories (e.g. "Credit Card Payment"), require the full category name so
+    //    partial words like "credit" or "card" in "Chase Credit Card Fee" never flip a fee into a transfer.
     for cat in categories {
         if cat.name == "Uncategorized" {
+            continue;
+        }
+        if cat.kind == "transfer" {
+            let full_cat = cat.name.trim().to_lowercase();
+            if full_cat.len() >= 4 && has_term(&desc_lower, &full_cat) {
+                let entry = scores
+                    .entry(cat.id.clone())
+                    .or_insert((0.0, true, String::new()));
+                entry.0 += 4.2;
+                if entry.2.is_empty() {
+                    entry.2 = format!("category \"{full_cat}\"");
+                }
+            }
             continue;
         }
         let cat_tokens: Vec<String> = cat
@@ -596,7 +616,7 @@ pub fn classify_purchase_description(
             if has_term(&desc_lower, tok) {
                 let entry = scores
                     .entry(cat.id.clone())
-                    .or_insert((0.0, cat.kind == "transfer", String::new()));
+                    .or_insert((0.0, false, String::new()));
                 entry.0 += 4.2;
                 if entry.2.is_empty() {
                     entry.2 = format!("category keyword \"{tok}\"");

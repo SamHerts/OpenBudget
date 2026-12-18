@@ -72,6 +72,8 @@ fn test_natural_language_purchase_classifier() {
         mk_cat("c_trans", "Transportation & Fuel", "expense"),
         mk_cat("c_home", "Home & Maintenance", "expense"),
         mk_cat("c_xfer", "Transfer", "transfer"),
+        mk_cat("c_ccpay", "Credit Card Payment", "transfer"),
+        mk_cat("c_fees", "Taxes & Fees", "expense"),
         mk_cat("c_health", "Healthcare", "expense"),
     ];
     let mem = MerchantMemory::default();
@@ -101,6 +103,30 @@ fn test_natural_language_purchase_classifier() {
 
     let r8 = classify_purchase_description("dentist copay", "CHECK", None, &cats, &[], &mem);
     assert_eq!(r8.category_name.as_deref(), Some("Healthcare"));
+
+    // "Chase Credit Card Fee" must classify as Taxes & Fees (expense, NOT Credit Card Payment transfer!)
+    let r9 = classify_purchase_description(
+        "Chase Credit Card Fee",
+        "Annual Membership Fee",
+        Some(-79_500),
+        &cats,
+        &[],
+        &mem,
+    );
+    assert_eq!(r9.category_name.as_deref(), Some("Taxes & Fees"));
+    assert!(!r9.is_transfer);
+
+    // Genuine credit card payment still classifies as Credit Card Payment (transfer)
+    let r10 = classify_purchase_description(
+        "Chase credit card payment",
+        "AUTOMATIC PAYMENT",
+        Some(-100_000),
+        &cats,
+        &[],
+        &mem,
+    );
+    assert_eq!(r10.category_name.as_deref(), Some("Credit Card Payment"));
+    assert!(r10.is_transfer);
 }
 
 #[test]
