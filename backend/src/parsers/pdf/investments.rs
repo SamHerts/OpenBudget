@@ -337,7 +337,7 @@ pub(super) fn parse_m1_brokerage_statement(text: &str) -> ParsedDocument {
         }
     }
 
-    // Fallback hero balance: "$7,246.52 / -$2,217.80 [21.00%]"
+    // Fallback hero balance: "$7,246.52 / -$2,217.80 [23.00%]"
     if ending_balance.is_none()
         && let Some(cap) = M1_HERO_RE.captures(text)
     {

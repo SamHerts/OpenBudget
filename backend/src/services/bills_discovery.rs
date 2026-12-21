@@ -1085,14 +1085,14 @@ mod tests {
         assert!(names.contains(&"PennyMac"), "expected PennyMac in {names:?}");
         assert!(names.contains(&"Google Fi"), "expected Google Fi in {names:?}");
         assert!(names.contains(&"Hillcrest-Vale"), "expected Hillcrest-Vale in {names:?}");
-        assert!(names.contains(&"CUB"), "expected CUB Fiber ($65) to still be found in {names:?}");
+        assert!(names.contains(&"Cub"), "expected CUB Fiber ($65) to still be found in {names:?}");
         assert!(names.contains(&"Peacock"), "expected Peacock in {names:?}");
         assert!(
             !names.iter().any(|n| n.to_lowercase().contains("scooters")),
             "coffee shop should be rejected: {names:?}"
         );
         assert!(
-            !names.iter().any(|n| n.to_lowercase().contains("knox util")),
+            !names.iter().any(|n| n.to_lowercase().contains("metro util")),
             "already-tracked CUB Electric should be suppressed: {names:?}"
         );
 

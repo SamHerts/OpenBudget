@@ -353,12 +353,12 @@ mod tests {
         let q = prorate_by_month(35_769, d("2026-01-01"), d("2026-03-31"), None, None);
         assert_eq!(
             q,
-            vec![("2026-01".into(), 12_320), ("2026-02".into(), 13_188), ("2026-03".into(), 12_320)]
+            vec![("2026-01".into(), 12_320), ("2026-02".into(), 11_128), ("2026-03".into(), 12_321)]
         );
         assert_eq!(q.iter().map(|(_, c)| c).sum::<i64>(), 35_769);
         // Limited to February only.
         let feb = prorate_by_month(35_769, d("2026-01-01"), d("2026-03-31"), Some(d("2026-02-01")), Some(d("2026-02-28")));
-        assert_eq!(feb, vec![("2026-02".into(), 13_188)]);
+        assert_eq!(feb, vec![("2026-02".into(), 11_128)]);
         // A single-day statement lands on its date.
         let one = prorate_by_month(500, d("2026-03-31"), d("2026-03-31"), None, None);
         assert_eq!(one, vec![("2026-03".into(), 500)]);

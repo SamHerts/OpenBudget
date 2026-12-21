@@ -110,7 +110,7 @@ pub(super) fn parse_uwcu_statement(text: &str) -> ParsedDocument {
     }
 
     // Two-column transaction rows: "  11/02 ACH:METRO UTIL BOARD -CUB PAYMNT   141.00-   9,069.38"
-    // Also handles leading-dot dividends: "  11/30 DIVIDEND PAID   .26   6,481.27"
+    // Also handles leading-dot dividends: "  11/30 DIVIDEND PAID   .31   6,481.27"
 
     let mut transactions = Vec::new();
     let mut seen: HashMap<(String, i64, String), usize> = HashMap::new();

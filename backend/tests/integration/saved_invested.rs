@@ -103,7 +103,7 @@ async fn test_saved_invested_splits_mortgage_principal_and_nets_withdrawals() {
     assert_eq!(s["mortgage_principal_cents"], 40_218);
     assert_eq!(s["withdrawals_cents"], 30_000);
     assert_eq!(s["total_cents"], 20_000 + 10_000 + 40_218 - 30_000);
-    assert!((s["rate_pct"].as_f64().unwrap() - 8.4122).abs() < 0.001, "{s}");
+    assert!((s["rate_pct"].as_f64().unwrap() - 8.0436).abs() < 0.001, "{s}");
     let flags = s["retirement_withdrawals"].as_array().unwrap();
     assert_eq!(flags.len(), 1, "{s}");
     assert_eq!(flags[0]["tax_form"], "1099-R");
@@ -194,7 +194,7 @@ async fn test_payroll_401k_and_employer_match_count_as_saved() {
 
     sqlx::query(
         "INSERT INTO paystubs (id, pay_date, employer, gross_pay_cents, net_pay_cents, retirement_401k_cents)
-         VALUES ('ps-feb', '2026-02-25', 'Employer', 815_512, 700_000, 23_846)",
+         VALUES ('ps-feb', '2026-02-25', 'Employer', 815_512, 700_000, 24_465)",
     )
     .execute(app.pool())
     .await
@@ -214,11 +214,11 @@ async fn test_payroll_401k_and_employer_match_count_as_saved() {
         .get_json("/api/v1/dashboard/overview?timeframe=month&month=2026-02")
         .await;
     let s = &o["saved_invested"];
-    assert_eq!(s["payroll_retirement_cents"], 23_846, "{s}");
+    assert_eq!(s["payroll_retirement_cents"], 24_465, "{s}");
     // February's 28 of the quarter's 90 days.
-    assert_eq!(s["employer_match_cents"], 13_188, "{s}");
-    assert_eq!(s["total_cents"], 23_846 + 13_188);
-    assert_eq!(s["rate_base_cents"], 700_000 + 23_846 + 13_188);
+    assert_eq!(s["employer_match_cents"], 11_128, "{s}");
+    assert_eq!(s["total_cents"], 24_465 + 11_128);
+    assert_eq!(s["rate_base_cents"], 700_000 + 24_465 + 11_128);
     // Income itself stays the cash that arrived.
     assert_eq!(o["income_cents"], 700_000);
 

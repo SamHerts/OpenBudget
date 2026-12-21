@@ -43,7 +43,7 @@ Reg. Pay                     173.33        8150.00            101650.00        F
 Total gross                    0.00        8155.12            101706.32        FED Social Secu               505.62              5561.82
                                                                            FED Medicare Ta               118.25              1300.75
                                                                            PreTaxCCBasVisH               198.30              2181.30
-                                                                           PreTx Delta Bas                22.92               221.65
+                                                                           PreTx Delta Bas                20.15               221.65
                                                                            HealthSavings                 250.00              2750.00
                                                                            Pension Contrib               163.10              1794.10
                                                                            Roth Savings Pl               244.65              2691.15
@@ -64,7 +64,7 @@ STATEMENT OF EARNINGS AND DEDUCTIONS
     assert_eq!(ps.medicare_tax_cents, 11_825);
     assert_eq!(ps.health_insurance_cents, 21_845);
     assert_eq!(ps.hsa_cents, 25_000);
-    assert_eq!(ps.retirement_401k_cents, 23_846);
+    assert_eq!(ps.retirement_401k_cents, 24_465);
     assert_eq!(ps.other_pretax_cents, 16_310);
 }
 
@@ -81,9 +81,9 @@ REWARDS CHECKING
                11/02 ACH:METRO UTIL BOARD -CUB PAYMNT                       141.00-                          9,069.38
                11/21 Web Branch:UWCU VISA PAYMENT XX-7702                1,512.40-                          7,556.98
                11/23 ACH:UT-BATTELLE      -PAYROLL                       6,042.65                          13,599.63
-               11/30 DIVIDEND PAID                                            .26                          13,599.94
+               11/30 DIVIDEND PAID                                            .31                          13,599.94
 DEPOSIT ACCOUNT SUMMARY
-REWARDS CHECKING                  555012345       6,481.27              .100                  2.74
+REWARDS CHECKING                  555012345       6,481.27              .100                  3.05
              uwcu.org
 ";
     let doc = parse_pdf_text(text, "Personal-Statement-2026-11-30.pdf", &[], None);
@@ -93,12 +93,12 @@ REWARDS CHECKING                  555012345       6,481.27              .100    
     assert_eq!(doc.statement_date.as_deref(), Some("2026-11-30"));
     assert_eq!(doc.ending_balance_cents, Some(648_127));
     assert_eq!(doc.transactions.len(), 4);
-    assert_eq!(doc.transactions[0].amount_cents, -18_200);
+    assert_eq!(doc.transactions[0].amount_cents, -14_100);
     assert!(!doc.transactions[0].is_transfer);
     assert_eq!(doc.transactions[1].amount_cents, -151_240);
     assert!(doc.transactions[1].is_transfer);
     assert_eq!(doc.transactions[2].amount_cents, 604_265);
-    assert_eq!(doc.transactions[3].amount_cents, 26);
+    assert_eq!(doc.transactions[3].amount_cents, 31);
 }
 
 #[test]
@@ -114,15 +114,15 @@ fn test_parse_uwcu_visa_credit_card_statement() {
        TRANSACTIONS
          Tran        Post
          Date        Date     Reference Number               Transaction Description                              Amount
-        11/04       11/05      1234567N890ABCDEF             Sunrise Coffee  800-5550100 TN                        8.08
+        11/04       11/05      1234567N890ABCDEF             Sunrise Coffee   800-5550100 TN                        6.45
         11/19       11/19      7000001NK00AAAAAA             BALANCE TRANSFER          *                        2,500.00
         11/21       11/21      7000001NN00BB01CC             PAYMENT - THANK YOU                               -1,512.40
-        11/23       11/24      7000002NPXXXXXX1Y             AMAZON MKTPLACE PMTS Amzn.com/bil CREDIT             -10.91
+        11/23       11/24      7000002NPXXXXXX1Y             AMAZON MKTPLACE PMTS Amzn.com/bil CREDIT             -12.37
                                                              INTEREST CHARGED
-        11/19       11/19                                    BALANCE TRANSFER FEE *INTEREST CHARGE*                99.00
+        11/19       11/19                                    BALANCE TRANSFER FEE *INTEREST CHARGE*                75.00
         11/24       11/24                                    Interest Charge on Purchases                           0.00
         11/24       11/24                                    Interest Charge on Cash Advances                       0.00
-      5978   KWH   001   PAGE 1 of 3   SIGA   O1AB1234
+      1234   KWH   001   PAGE 1 of 3   SIGA   O1AB1234
 ";
     let doc = parse_pdf_text(
         nov_text,
@@ -142,7 +142,7 @@ fn test_parse_uwcu_visa_credit_card_statement() {
     // Purchase -> negative expense with reference ID
     assert_eq!(doc.transactions[0].tx_date, "2026-11-04");
     assert_eq!(doc.transactions[0].post_date.as_deref(), Some("2026-11-05"));
-    assert_eq!(doc.transactions[0].amount_cents, -808);
+    assert_eq!(doc.transactions[0].amount_cents, -645);
     assert_eq!(
         doc.transactions[0].external_tx_id.as_deref(),
         Some("1234567N890ABCDEF")
@@ -162,7 +162,7 @@ fn test_parse_uwcu_visa_credit_card_statement() {
     assert!(!doc.transactions[3].is_transfer);
 
     // Balance transfer fee -> negative non-transfer expense
-    assert_eq!(doc.transactions[4].amount_cents, -9_900);
+    assert_eq!(doc.transactions[4].amount_cents, -7_500);
     assert!(!doc.transactions[4].is_transfer);
 
     // January statement: December dates roll back to previous year (2025)
@@ -172,8 +172,8 @@ fn test_parse_uwcu_visa_credit_card_statement() {
         Statement Closing Date                      January 25, 2026            Payment Due Date       February 21, 2026
         = New Balance                                        $198.44
          Or Visit: www.uwcu.org
-        12/27       12/28      7000003B12A3BCDE4             COFFEE ROASTERS MUNICH                                14.50
-        01/10       01/12      2000004DN1XABCD0E             KROGER #812 SPRINGFIELD TN                              82.40
+        12/27       12/28      7000003B12A3BCDE4             COFFEE ROASTERS MUNICH                                11.20
+        01/10       01/12      2000004DN1XABCD0E             KROGER #812 SPRINGFIELD TN                            64.15
 ";
     let d_jan = parse_pdf_text(
         jan_text,
@@ -227,8 +227,8 @@ Date           Description                                                      
 
 New Charges Details
 Date       Description                                             Type            Foreign Spend     Amount
-01/03/26   WIZZ AIR HUNGARY KFT BUDAPEST HU                        Pay Over Time        9,812.00     $27.64
-01/07/26   LIDL 3758 STUTTGART DE                                  Pay Over Time            18,40     $21.57
+01/03/26   WIZZ AIR HUNGARY KFT BUDAPEST HU                        Pay Over Time         9,812.00     $27.64
+01/07/26   LIDL 2146 STUTTGART DE                                  Pay Over Time            18,40     $21.57
 01/19/26   GOOGLE *FI 12AB34 G.CO/HELPPAY# CA                      Pay Over Time                      $85.10
 
 Fees
@@ -279,7 +279,7 @@ About Trailing Interest
         "WIZZ AIR HUNGARY KFT BUDAPEST HU"
     );
     assert_eq!(doc.transactions[5].amount_cents, -2_157);
-    assert_eq!(doc.transactions[5].raw_description, "LIDL 3758 STUTTGART DE");
+    assert_eq!(doc.transactions[5].raw_description, "LIDL 2146 STUTTGART DE");
     assert_eq!(doc.transactions[6].amount_cents, -8_510);
     assert_eq!(
         doc.transactions[6].raw_description,
@@ -298,7 +298,7 @@ fn test_parse_m1_hysa_and_investments_and_schwab() {
 Statement period: 11/01/2026 to 11/30/2026
 Account number: XXXXXXX9001
 Account: M1 Cash Account
-Closing balance                                     $8,412.90
+Closing balance                                      $8,412.90
 M1: The Finance Super App®
 Activity
 Date          Description                         Amount    Date         Description                          Amount
@@ -428,7 +428,7 @@ Escrow (Taxes and Insurance): $268.58
 Regular Monthly Payment: $2,183.42
 Unpaid Principal Balance: $303,047.55
 Escrow Balance: $1,288.40
-Interest Rate: 5.990%
+Interest Rate: 6.125%
 Past Payments Breakdown          As of Last Stmt          Paid Year to Date
 Principal:                              $400.11                 $4,671.02
 Interest:                            $1,514.73                 $18,290.44
@@ -443,8 +443,8 @@ Escrow (Taxes & Insurance):             $268.58                 $3,222.96
     let m = doc.mortgage.expect("mortgage parsed");
     assert_eq!(m.unpaid_principal_cents, 30_304_755);
     assert_eq!(m.escrow_balance_cents, 128_840);
-    assert_eq!(m.interest_rate_millipct, 5990);
-    assert_eq!(m.payment_due_cents, 214_420);
+    assert_eq!(m.interest_rate_millipct, 6125);
+    assert_eq!(m.payment_due_cents, 218_342);
     assert_eq!(m.principal_due_cents, 40_218);
     assert_eq!(m.interest_due_cents, 151_266);
     assert_eq!(m.escrow_due_cents, 26_858);
@@ -480,11 +480,11 @@ UT-Battelle LLC
     // Standard 4-up IRS W-2 layout (paired boxes with values on line below)
     let w2_4up = "\
 1 Wages, tips, other compensation                     2 Federal Income tax withheld                              1 Wages, tips, other compensation                     2 Federal Income tax withheld
-                                  92418.36                                                   6811.25                                              92418.36                                               6811.25
+                                   92418.36                                                   6811.25                                               92418.36                                               6811.25
 3 Social security wages                               4 Social security tax withheld                             3 Social security wages                               4 Social security tax withheld
-                                  92418.36                                                   5729.94                                              92418.36                                               5729.94
+                                   92418.36                                                   5729.94                                               92418.36                                               5729.94
 5 Medicare wages and tips                             6 Medicare tax withheld                                    5 Medicare wages and tips                             6 Medicare tax withheld
-                                  92418.36                                                   1340.07                                              92418.36                                               1340.07
+                                   92418.36                                                   1340.07                                               92418.36                                               1340.07
 c Employer's name, address, and ZIP code                                                                         c Employer's name, address, and ZIP code
 
             UT-Battelle, LLC                                                                                                 UT-Battelle, LLC
@@ -498,7 +498,7 @@ e Employee's first name and initial       Last name                             
 17 State income tax                                   20 Locality name
 W-2 Wage and Tax Statement 2025
 ";
-    let d_4up = parse_pdf_text(w2_4up, "W2 ORNL - 2025.pdf", &[], None);
+    let d_4up = parse_pdf_text(w2_4up, "W2 Employer - 2025.pdf", &[], None);
     assert_eq!(d_4up.document_kind, "w2");
     let w2_4 = d_4up.w2.expect("4up w2 parsed");
     assert_eq!(w2_4.tax_year, 2025);
@@ -511,7 +511,7 @@ W-2 Wage and Tax Statement 2025
     assert_eq!(w2_4.box5_medicare_wages_cents, 9_241_836);
     assert_eq!(w2_4.box6_medicare_tax_cents, 134_007);
     assert_eq!(w2_4.box12_health_cents, 1_620_480);
-    assert_eq!(w2_4.box12_hsa_cents, 600_000);
+    assert_eq!(w2_4.box12_hsa_cents, 520_000);
     assert_eq!(w2_4.box12_401k_roth_cents, 281_040);
     assert_eq!(w2_4.box12_401k_trad_cents, 0);
     assert_eq!(w2_4.box16_state_wages_cents, 0);
@@ -561,12 +561,12 @@ fn test_parse_irs_official_form_1040_2024_and_2025_layouts() {
  Refund   34   If line 33 is more than line 24, subtract line 24 from line 33. This is the amount you overpaid . . 34
       35a  Amount of line 34 you want refunded to you. If Form 8888 is attached, check here . . . 35a
  Amount   37   Subtract line 33 from line 24. This is the amount you owe.
- You Owe       For details on how to pay, go to www.irs.gov/Payments or see instructions . . . . 37     1,750.
+ You Owe       For details on how to pay, go to www.irs.gov/Payments or see instructions . . . . 37     1,545.
  Go to www.irs.gov/Form1040 for instructions and the latest information. Form 1040 (2024)
  Form 8889
  Attach to Form 1040, 1040-SR, or 1040-NR.
-   9   Employer contributions made to your HSAs for 2024 . . . . . . . . 9   4,500.
-  11   Add lines 9 and 10 . . . . . . . . . . . . . . . . . . . . . . . 11   4,500.
+   9   Employer contributions made to your HSAs for 2024 . . . . . . . . 9   4,200.
+  11   Add lines 9 and 10 . . . . . . . . . . . . . . . . . . . . . . . 11   4,200.
 ";
     let d24 = parse_pdf_text(
         irs_2024,
@@ -586,7 +586,7 @@ fn test_parse_irs_official_form_1040_2024_and_2025_layouts() {
     assert_eq!(tr24.total_tax_cents, 1_592_000);
     assert_eq!(tr24.total_payments_cents, 1_437_500);
     assert_eq!(tr24.refund_cents, 0);
-    assert_eq!(tr24.amount_owed_cents, 175_000);
+    assert_eq!(tr24.amount_owed_cents, 154_500);
 
     // 2025 IRS Form 1040 layout: Line 11a/11b AGI, Line 12e Standard Deduction, Refund on 34/35a,
     // 0. on wrapped Line 37, plus attached Schedule 3 noise.
@@ -643,12 +643,12 @@ Account number: XXXX8002
 Account: M1 Individual Brokerage Account
 Description                      Last period      Current period              Change
 Cash                              $(742.15)          $(2,731.60)          $(1,989.45)
-Equities                        $10,206.47          $9,978.12              $(228.35)
-Total portfolio                 $9,464.32           $7,246.52           $(2,217.80)
+Equities                        $10,206.47           $9,978.12              $(228.35)
+Total portfolio                  $9,464.32           $7,246.52           $(2,217.80)
   Paid dividends                                          $3.91             $142.66
   Substitute payments                                     $3.58               $31.20
   Fully paid lending proceeds                             $0.04                $0.29
-  Margin interest                                        $(0.77)              $(0.77)
+  Margin interest                                        $(0.64)              $(0.64)
    VANGUARD SPECIALIZ…        P/L $331.40        VANGUARD TAX-MANAG…       P/L $208.77      Securities purchased                                    $0.00           $(1,024.18)
   Transfer out                                       $(2,000.00)          $(2,000.00)
 M1: The Finance Super App®
@@ -658,7 +658,7 @@ Total portfolio
  VOO                               6.20418   $672.84     $4,174.42    $2,951.30               $1,223.12
  VEA                              11.25000    $67.03       $754.09      $545.32                 $208.77
  VNQ                               1.27104    $95.15       $120.94      $114.80                    $6.14
- BNDX                              0.31455    $47.73        $15.01       $16.69                  $(1.91)
+ BNDX                              0.31455    $47.73        $15.01       $16.69                  $(1.68)
  Total                                                  $5,064.46     $3,628.11               $1,436.35
 
 Positions held
@@ -682,9 +682,9 @@ Terms and conditions
     assert_eq!(inv.ending_balance_cents, 724_652);
     assert_eq!(inv.cash_balance_cents, -273_160);
     assert_eq!(inv.securities_value_cents, 997_812);
-    assert_eq!(inv.dividends_cents, 899); // 4.73 + 4.21 + 0.05
-    assert_eq!(inv.ytd_dividends_cents, 17_415); // 142.66 + 37.77 + 0.38
-    assert_eq!(inv.fees_cents, 77);
+    assert_eq!(inv.dividends_cents, 753); // 3.91 + 3.58 + 0.04
+    assert_eq!(inv.ytd_dividends_cents, 17_415); // 142.66 + 31.20 + 0.29
+    assert_eq!(inv.fees_cents, 64);
     assert_eq!(inv.net_transfers_cents, -200_000);
     assert_eq!(inv.gain_loss_cents, -21_780); // 7246.52 - 9464.32 - (-2000.00)
     assert_eq!(inv.holdings.len(), 4);
@@ -697,7 +697,7 @@ Terms and conditions
     assert_eq!(inv.holdings[1].asset_class, "intl_equity");
     assert_eq!(inv.holdings[2].asset_class, "real_estate");
     assert_eq!(inv.holdings[3].asset_class, "fixed_income");
-    assert_eq!(inv.holdings[3].unrealized_gain_cents, Some(-191));
+    assert_eq!(inv.holdings[3].unrealized_gain_cents, Some(-168));
 
     // 2. Apex Clearing / M1 Roth IRA with C + O merged shares, vertical margin watermark, and IRS Page 12
     let apex_ira = "\
@@ -713,17 +713,17 @@ M1 FINANCE
     Substitute payments                                       $3.20                         $44.95
 \x0c
     E QU I T I E S / OPT I O N S
-    INVESCO DB COMMODITY INDEX            DBC       C                    8.10000   $29.37    $237.90       $271.85         -13%                   .397%
+    INVESCO DB COMMODITY INDEX            DBC       C                    8.10000   $29.37    $237.90       $271.85         -12%                   .397%
       TRACKING FD UNIT
-    VANGUARD INTERMEDIATE TERM            BIV       C                    0.35000    74.22      32.52          32.59         <-1            1       .044
+    VANGUARD INTERMEDIATE TERM            BIV       C                    0.35000    74.22      25.98          26.03         <-1            1       .044
       BOND ETF
       Estimated Yield = 3.07%
-I   VANGUARD S&P 500 ETF                  VOO       C                   12.38490   672.84   8,333.06    8,601.25           -3          113     13.913
+I   VANGUARD S&P 500 ETF                  VOO       C                   12.38490   672.84    8,333.06     8,601.25           -3           92     13.913
       Estimated Yield = 1.10%
     VANGUARD INTERMEDIATE TERM            BIV       O                    3          74.22     222.66         223.17         <-1           10       .303
       BOND ETF
       Estimated Yield = 4.49%
-    Total Equities                                                                        $8,819.60                                    $103     14.657%
+    Total Equities                                                                         $8,819.60                                    $103     14.657%
 \x0c
     CONTRIBUTION 2026                                                 1,750.00
     FAIR MARKET VALUE - 12/31/25                                     53,418.27
@@ -735,10 +735,10 @@ I   VANGUARD S&P 500 ETF                  VOO       C                   12.38490
     assert_eq!(ainv.cash_balance_cents, 2_147);
     assert_eq!(ainv.dividends_cents, 1_908);
     assert_eq!(ainv.ytd_dividends_cents, 74_710);
-    assert_eq!(ainv.ytd_employee_contributions_cents, 210_000);
+    assert_eq!(ainv.ytd_employee_contributions_cents, 175_000);
     assert_eq!(ainv.prior_year_end_value_cents, Some(5_341_827));
     assert_eq!(ainv.gain_loss_cents, -133_078);
-    assert_eq!(ainv.ytd_gain_loss_cents, 5_987_340 - 5_341_827 - 210_000);
+    assert_eq!(ainv.ytd_gain_loss_cents, 5_987_340 - 5_341_827 - 175_000);
     // DBC, BIV (merged C+O!), VOO -> 3 unique holdings
     assert_eq!(ainv.holdings.len(), 3);
     assert_eq!(ainv.holdings[0].symbol, "DBC");
@@ -765,19 +765,19 @@ Individual Transaction Fees*                             0.00                   
 Plan Administration and Other                          (6.50)                 (22.50)
 Gain/Loss/Net Income                                124.60                1,222.68
 Ending Value                                    $12,731.44              $12,731.44
-Vested Amount                                   $8,540.19
+Vested Amount                                    $8,540.19
 Schwab Retirement Plan Services, Inc.
 \x0c
 Asset Allocation and Account Value
 STOCKS & STOCK FUNDS                            95%
 Large Company                                   75%
-ORNL Equity Index Non-Lendable Unit                           736.9000        $13.08              $9,638.65
+ORNL Equity Index Non-Lendable Unit                           736.9000        $13.08               $9,638.65
 International / Global                          10%
 ORNL MSCI ACWI ex-U.S. Index Non-Le                           100.4200        $13.14                $1,319.52
 BONDS & BOND FUNDS                                2%
-ORNL U.S. Debt Index Non-Lendable U                             24.3560       $10.15                  $208.58
+ORNL U.S. Debt Index Non-Lendable U                             20.5500       $10.15                  $208.58
 CAPITAL PRESERVATION FUNDS                        3%
-Invesco Stable Value Fund                                     521.5633          $3.00                 $1,564.69
+Invesco Stable Value Fund                                     521.5633          $3.00               $1,564.69
 TOTAL ACCOUNT VALUE                            100%                                               $12,731.44
 ";
     let d_schwab = parse_pdf_text(schwab_401k, "Schwab 401k - Sep 2026.pdf", &[], None);
@@ -890,9 +890,9 @@ fn test_generic_statement_rows_take_year_from_closing_date() {
 
  ACCOUNT ACTIVITY
  PAYMENTS AND OTHER CREDITS
-  10/29                    COSTCO WHSE #2232 SHELBYVILLE TN                     -4.37
+  10/29                    COSTCO WHSE #2232 SHELBYVILLE TN                  -4.37
  PURCHASE
-  10/27                    CHICK-FIL-A #01234 RIVERTON TN                      23.60
+  10/27                    CHICK-FIL-A #01234 RIVERTON TN                    23.60
   11/16                    CHICK-FIL-A #04321 CENTER CITY TN                 24.73
 "#;
     let doc = parse_statement_text(text, "Chase-Statement-2026-11-28.pdf");

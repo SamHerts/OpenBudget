@@ -36,13 +36,13 @@ Employer Contributions                                357.69                1,07
 Plan Administration and Other                          (6.50)                 (22.50)
 Gain/Loss/Net Income                                124.60                1,222.68
 Ending Value                                    $12,731.44              $12,731.44
-Vested Amount                                   $8,540.19
+Vested Amount                                    $8,540.19
 Schwab Retirement Plan Services, Inc.
 \x0c
 Asset Allocation and Account Value
 STOCKS & STOCK FUNDS                            95%
 Large Company                                   75%
-ORNL Equity Index Non-Lendable Unit                           736.9000        $13.08              $9,638.65
+ORNL Equity Index Non-Lendable Unit                           736.9000        $13.08               $9,638.65
 International / Global                          10%
 ORNL MSCI ACWI ex-U.S. Index Non-Le                           100.4200        $13.14                $1,319.52
 TOTAL ACCOUNT VALUE                            100%                                               $12,731.44
