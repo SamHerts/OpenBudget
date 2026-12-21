@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   Building2,
   ClipboardCheck,
@@ -17,6 +18,7 @@ import { accountTypeLabel, formatMoney, todayDateKey } from '../lib/format';
 import type {
   Account,
   BalanceSnapshot,
+  BalanceWarning,
   NetWorthPoint,
   NetWorthViewIntent,
   TransactionsFilterIntent,
@@ -25,6 +27,7 @@ import { KpiCard } from '../components/KpiCard';
 import { NetWorthStackedChart } from '../components/charts/NetWorthCharts';
 import { Modal } from '../components/Modal';
 import { MoneyInput } from '../components/MoneyInput';
+import { AccountDetailView } from '../components/accounts/AccountDetailView';
 
 interface NetWorthPageProps {
   viewIntent?: NetWorthViewIntent | null;
@@ -39,7 +42,14 @@ interface AccountFormState {
   last_four: string;
   balance_cents: number;
   include_in_net_worth: boolean;
+  /** null follows the account type's default (see defaultIncludeInCashFlow). */
+  include_in_cash_flow: boolean | null;
   notes: string;
+}
+
+/** Investment, retirement and HSA accounts stay out of cash flow unless chosen. */
+function defaultIncludeInCashFlow(accountType: string): boolean {
+  return !['investment', 'retirement', 'hsa'].includes(accountType);
 }
 
 const EMPTY_ACCOUNT_FORM: AccountFormState = {
@@ -49,6 +59,7 @@ const EMPTY_ACCOUNT_FORM: AccountFormState = {
   last_four: '',
   balance_cents: 0,
   include_in_net_worth: true,
+  include_in_cash_flow: null,
   notes: '',
 };
 
@@ -88,14 +99,20 @@ export function NetWorthPage({
   const [snapValCents, setSnapValCents] = useState(0);
   const [savingSnapshot, setSavingSnapshot] = useState(false);
 
+  // Account detail drill-in and unexplained-balance warnings
+  const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
+  const [balanceWarnings, setBalanceWarnings] = useState<BalanceWarning[]>([]);
+
   const load = useCallback(async () => {
     try {
-      const [a, h] = await Promise.all([
+      const [a, h, w] = await Promise.all([
         api.listAccounts(),
         api.netWorthHistory(rangeMonths),
+        api.listBalanceWarnings(),
       ]);
       setAccounts(a);
       setHistory(h);
+      setBalanceWarnings(w);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed loading net worth data');
     }
@@ -129,6 +146,7 @@ export function NetWorthPage({
       last_four: acct.last_four ?? '',
       balance_cents: acct.current_balance_cents,
       include_in_net_worth: acct.include_in_net_worth === 1,
+      include_in_cash_flow: acct.include_in_cash_flow === 1,
       notes: acct.notes,
     });
     setAccountModalError(null);
@@ -179,10 +197,18 @@ export function NetWorthPage({
         last_four: accountForm.last_four.trim() || undefined,
         current_balance_cents: accountForm.balance_cents,
         include_in_net_worth: accountForm.include_in_net_worth,
+        include_in_cash_flow: accountForm.include_in_cash_flow ?? undefined,
         notes: accountForm.notes,
       };
       if (editingAccountId) {
-        await api.updateAccount(editingAccountId, payload);
+        // Send the balance only when it was edited: echoing the stored value back records a
+        // "manual" snapshot dated today that outranks older-dated statement balances.
+        const original = accounts.find((a) => a.id === editingAccountId);
+        const balanceChanged = original?.current_balance_cents !== accountForm.balance_cents;
+        await api.updateAccount(editingAccountId, {
+          ...payload,
+          current_balance_cents: balanceChanged ? accountForm.balance_cents : undefined,
+        });
       } else {
         await api.createAccount(payload);
       }
@@ -239,6 +265,34 @@ export function NetWorthPage({
       setError(err instanceof Error ? err.message : 'Failed deleting account');
     }
   };
+
+  const warningCount = (accountId: string) =>
+    balanceWarnings.filter((w) => w.account_id === accountId).length;
+
+  const openAccountTransactions = (acct: Account) =>
+    onOpenTransactions?.({
+      accountId: acct.id,
+      includeTransfers: true,
+      contextTitle: `Account: ${acct.name}`,
+      contextSubtitle: acct.institution || accountTypeLabel(acct.account_type),
+      returnTo: 'networth',
+      returnLabel: 'Back to Net Worth',
+    });
+
+  const detailAccount = detailAccountId
+    ? accounts.find((a) => a.id === detailAccountId)
+    : undefined;
+  if (detailAccount) {
+    return (
+      <AccountDetailView
+        accountId={detailAccount.id}
+        onBack={() => setDetailAccountId(null)}
+        onOpenTransactions={
+          onOpenTransactions ? () => openAccountTransactions(detailAccount) : undefined
+        }
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -393,39 +447,29 @@ export function NetWorthPage({
                   >
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-900 dark:text-slate-100">
-                        {onOpenTransactions ? (
+                        <button
+                          type="button"
+                          onClick={() => setDetailAccountId(acct.id)}
+                          title={`Balance history and transfers for ${acct.name}`}
+                          className="cursor-pointer text-left hover:text-indigo-500 dark:hover:text-indigo-400"
+                        >
+                          {acct.name}{' '}
+                          {acct.last_four && (
+                            <span className="font-mono-num text-slate-500">
+                              ••{acct.last_four}
+                            </span>
+                          )}
+                        </button>
+                        {warningCount(acct.id) > 0 && (
                           <button
                             type="button"
-                            onClick={() =>
-                              onOpenTransactions({
-                                accountId: acct.id,
-                                includeTransfers: true,
-                                contextTitle: `Account: ${acct.name}`,
-                                contextSubtitle:
-                                  acct.institution || accountTypeLabel(acct.account_type),
-                                returnTo: 'networth',
-                                returnLabel: 'Back to Net Worth',
-                              })
-                            }
-                            title={`View transactions for ${acct.name}`}
-                            className="cursor-pointer text-left hover:text-indigo-500 dark:hover:text-indigo-400"
+                            onClick={() => setDetailAccountId(acct.id)}
+                            title={`${warningCount(acct.id)} period(s) where the balance moved more than the records explain`}
+                            className="ml-1.5 inline-flex items-center gap-0.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-amber-600 hover:bg-amber-500/25 dark:text-amber-400"
                           >
-                            {acct.name}{' '}
-                            {acct.last_four && (
-                              <span className="font-mono-num text-slate-500">
-                                ••{acct.last_four}
-                              </span>
-                            )}
+                            <AlertTriangle className="h-3 w-3" />
+                            {warningCount(acct.id)}
                           </button>
-                        ) : (
-                          <>
-                            {acct.name}{' '}
-                            {acct.last_four && (
-                              <span className="font-mono-num text-slate-500">
-                                ••{acct.last_four}
-                              </span>
-                            )}
-                          </>
                         )}
                       </div>
                       <div className="text-[11px] text-slate-500">
@@ -441,17 +485,7 @@ export function NetWorthPage({
                       {onOpenTransactions && (
                         <button
                           type="button"
-                          onClick={() =>
-                            onOpenTransactions({
-                              accountId: acct.id,
-                              includeTransfers: true,
-                              contextTitle: `Account: ${acct.name}`,
-                              contextSubtitle:
-                                acct.institution || accountTypeLabel(acct.account_type),
-                              returnTo: 'networth',
-                              returnLabel: 'Back to Net Worth',
-                            })
-                          }
+                          onClick={() => openAccountTransactions(acct)}
                           title="View account transactions"
                           className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-400 dark:hover:bg-slate-800"
                         >
@@ -580,6 +614,27 @@ export function NetWorthPage({
               }
             />
             Include in Net Worth calculation
+          </label>
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={
+                accountForm.include_in_cash_flow ??
+                defaultIncludeInCashFlow(accountForm.account_type)
+              }
+              onChange={(e) =>
+                setAccountForm({ ...accountForm, include_in_cash_flow: e.target.checked })
+              }
+            />
+            <span>
+              Include in cash flow
+              <span className="block text-[11px] text-slate-500">
+                Count this account&rsquo;s own income and spending on the Overview and in
+                budgets. Usually off for investment and retirement accounts; money moving in
+                or out of them is tracked as transfers.
+              </span>
+            </span>
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button

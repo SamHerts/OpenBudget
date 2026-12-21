@@ -2,6 +2,7 @@ mod bills;
 pub mod cashflow;
 mod net_worth;
 mod overview;
+pub mod saved;
 mod timeframes;
 
 pub use bills::{
@@ -82,6 +83,9 @@ pub struct CategorySpendItem {
     pub spent_cents: i64,
     pub budget_cents: Option<i64>,
     pub monthly_budget_cents: Option<i64>,
+    /// Rollover carried into a single-month view (already included in `budget_cents`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollover_cents: Option<i64>,
     pub avg_monthly_spent_cents: i64,
     pub percent_of_spending: f64,
     pub transaction_count: i64,
@@ -101,6 +105,9 @@ pub struct MonthlyTrendPoint {
     pub spending_cents: i64,
     pub net_cents: i64,
     pub savings_rate_pct: f64,
+    /// Saved/Invested in the month (contributions, savings category, mortgage principal,
+    /// less withdrawals).
+    pub saved_invested_cents: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,6 +241,7 @@ pub struct MonthlyDashboardOverview {
     pub net_worth_trend: Vec<NetWorthPoint>,
     pub timeframe_summaries: Vec<TimeframeSummaryItem>,
     pub bills: Vec<BillStatusItem>,
+    pub saved_invested: saved::SavedInvestedSummary,
 }
 
 

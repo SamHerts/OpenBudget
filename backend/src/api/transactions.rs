@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
 use crate::services::analytics::cashflow::{
-    split_income_spending, CATEGORY_JOIN, INCOME_CENTS, SPENDING_CENTS,
+    split_cash_flow, CASHFLOW_JOIN, INCOME_CENTS, SPENDING_CENTS,
 };
 use crate::db::models::{Category, TransactionExpanded};
 use crate::error::{AppError, AppResult};
@@ -216,6 +216,18 @@ struct TransactionsSummaryResponse {
     by_merchant: Vec<TransactionMerchantBucket>,
 }
 
+/// Transfer link and mortgage split columns for [`TransactionExpanded`]; needs [`TRANSFER_JOIN`].
+const TRANSFER_COLUMNS: &str = "tr.id AS transfer_id, tr.kind AS transfer_kind, \
+    ca.id AS transfer_counterparty_account_id, ca.name AS transfer_counterparty_account_name, \
+    CASE WHEN tr.from_tx_id = t.id THEN tr.to_tx_id ELSE tr.from_tx_id END AS transfer_counterpart_tx_id, \
+    mps.principal_cents AS mortgage_principal_cents, mps.interest_cents AS mortgage_interest_cents, \
+    mps.escrow_cents AS mortgage_escrow_cents";
+
+/// A transaction is at most one leg of one transfer (see migration 0010).
+const TRANSFER_JOIN: &str = "LEFT JOIN transfers tr ON tr.from_tx_id = t.id OR tr.to_tx_id = t.id \
+    LEFT JOIN accounts ca ON ca.id = CASE WHEN tr.from_tx_id = t.id THEN tr.to_account_id ELSE tr.from_account_id END \
+    LEFT JOIN mortgage_payment_splits mps ON mps.transaction_id = t.id";
+
 const TX_FILTER_WHERE: &str = r#"
         WHERE (?1 IS NULL OR t.account_id = ?1)
           AND (?2 = 0 OR t.category_id IS NULL)
@@ -272,13 +284,14 @@ async fn list_transactions(
                 t.id, t.account_id, a.name AS account_name, a.account_type,
                 t.tx_date, t.post_date, t.merchant, t.raw_description, t.amount_cents,
                 t.category_id, c.name AS category_name, c.color AS category_color,
-                t.is_transfer, t.transfer_pair_id, t.is_pending, t.is_excluded,
+                t.is_transfer, {TRANSFER_COLUMNS}, t.is_pending, t.is_excluded,
                 t.notes, t.tags_json, t.document_id, d.original_filename AS document_filename,
                 t.bill_id, t.created_at
             FROM transactions t
             JOIN accounts a ON a.id = t.account_id
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN documents d ON d.id = t.document_id
+            {TRANSFER_JOIN}
             {TX_FILTER_WHERE}
             ORDER BY {sort}
             "#,
@@ -332,13 +345,14 @@ async fn list_transactions(
             t.id, t.account_id, a.name AS account_name, a.account_type,
             t.tx_date, t.post_date, t.merchant, t.raw_description, t.amount_cents,
             t.category_id, c.name AS category_name, c.color AS category_color,
-            t.is_transfer, t.transfer_pair_id, t.is_pending, t.is_excluded,
+            t.is_transfer, {TRANSFER_COLUMNS}, t.is_pending, t.is_excluded,
             t.notes, t.tags_json, t.document_id, d.original_filename AS document_filename,
             t.bill_id, t.created_at
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN documents d ON d.id = t.document_id
+            {TRANSFER_JOIN}
         {TX_FILTER_WHERE}
         ORDER BY {sort}
         LIMIT ?16 OFFSET ?17
@@ -398,6 +412,7 @@ async fn transactions_summary(
             String,
             Option<String>,
             Option<String>,
+            i64,
         );
         let sql = format!(
             r#"
@@ -405,9 +420,9 @@ async fn transactions_summary(
                 t.tx_date, t.merchant, t.raw_description, t.notes,
                 t.amount_cents, t.is_transfer,
                 t.category_id, COALESCE(c.name, 'Uncategorized'), COALESCE(c.color, '#64748b'),
-                c.kind, c.name
+                c.kind, c.name, COALESCE(mps.principal_cents, 0)
             FROM transactions t
-            LEFT JOIN categories c ON c.id = t.category_id
+            {CASHFLOW_JOIN}
             {TX_FILTER_WHERE}
             "#
         );
@@ -436,6 +451,7 @@ async fn transactions_summary(
             cat_color,
             cat_kind,
             raw_cat_name,
+            principal,
         ) in rows
         {
             if !(re.is_match(&merchant) || re.is_match(&raw_desc) || re.is_match(&notes)) {
@@ -452,7 +468,9 @@ async fn transactions_summary(
             }
             // Income/spending buckets net refunds against spending.
             let (inc, out) = if is_transfer == 0 {
-                split_income_spending(amt, cat_kind.as_deref(), raw_cat_name.as_deref())
+                let split =
+                    split_cash_flow(amt, cat_kind.as_deref(), raw_cat_name.as_deref(), principal);
+                (split.income_cents, split.spending_cents)
             } else {
                 (0, 0)
             };
@@ -558,7 +576,7 @@ async fn transactions_summary(
             COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {SPENDING_CENTS} ELSE 0 END), 0) AS spending_cents,
             COUNT(*) AS cnt
         FROM transactions t
-        {CATEGORY_JOIN}
+        {CASHFLOW_JOIN}
         {TX_FILTER_WHERE}
         GROUP BY substr(t.tx_date, 1, 7)
         ORDER BY month ASC
@@ -589,7 +607,7 @@ async fn transactions_summary(
             COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {INCOME_CENTS} ELSE 0 END), 0) AS income_cents,
             COUNT(*) AS cnt
         FROM transactions t
-        {CATEGORY_JOIN}
+        {CASHFLOW_JOIN}
         {TX_FILTER_WHERE}
         GROUP BY t.category_id, COALESCE(c.name, 'Uncategorized'), COALESCE(c.color, '#64748b')
         ORDER BY spent_cents DESC, income_cents DESC
@@ -625,7 +643,7 @@ async fn transactions_summary(
             COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN {INCOME_CENTS} ELSE 0 END), 0) AS income_cents,
             COUNT(*) AS cnt
         FROM transactions t
-        {CATEGORY_JOIN}
+        {CASHFLOW_JOIN}
         {TX_FILTER_WHERE}
         GROUP BY t.merchant
         ORDER BY spent_cents DESC, income_cents DESC
@@ -733,6 +751,7 @@ async fn create_transaction(
     .execute(&state.pool)
     .await?;
 
+    crate::services::mortgage_splits::rebuild(&state.pool).await?;
     let row = fetch_expanded_tx(&state.pool, &id).await?;
     Ok(Json(row))
 }
@@ -952,6 +971,10 @@ async fn update_transaction(
         }
     }
 
+    // A changed date, amount, transfer flag or exclusion can change which payment a
+    // mortgage statement matches.
+    crate::services::mortgage_splits::rebuild(&state.pool).await?;
+
     Ok(Json(UpdateTransactionResponse {
         transaction: fetch_expanded_tx(&state.pool, &id).await?,
         similar_applied_count,
@@ -1014,6 +1037,7 @@ async fn bulk_update_transactions(
     }
 
     tx.commit().await?;
+    crate::services::mortgage_splits::rebuild(&state.pool).await?;
     Ok(Json(serde_json::json!({ "updated": count })))
 }
 
@@ -1022,32 +1046,35 @@ async fn delete_transaction(
     AuthUser(_): AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    delete_row_or_not_found(
+    let res = delete_row_or_not_found(
         &state.pool,
         "DELETE FROM transactions WHERE id = ?1",
         &id,
         "Transaction not found",
     )
-    .await
+    .await?;
+    crate::services::mortgage_splits::rebuild(&state.pool).await?;
+    Ok(res)
 }
 
 async fn fetch_expanded_tx(pool: &sqlx::SqlitePool, id: &str) -> AppResult<TransactionExpanded> {
-    sqlx::query_as::<_, TransactionExpanded>(
+    sqlx::query_as::<_, TransactionExpanded>(&format!(
         r#"
         SELECT
             t.id, t.account_id, a.name AS account_name, a.account_type,
             t.tx_date, t.post_date, t.merchant, t.raw_description, t.amount_cents,
             t.category_id, c.name AS category_name, c.color AS category_color,
-            t.is_transfer, t.transfer_pair_id, t.is_pending, t.is_excluded,
+            t.is_transfer, {TRANSFER_COLUMNS}, t.is_pending, t.is_excluded,
             t.notes, t.tags_json, t.document_id, d.original_filename AS document_filename,
             t.bill_id, t.created_at
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN documents d ON d.id = t.document_id
+            {TRANSFER_JOIN}
         WHERE t.id = ?1
-        "#,
-    )
+        "#
+    ))
     .bind(id)
     .fetch_optional(pool)
     .await?

@@ -6,14 +6,19 @@ use uuid::Uuid;
 
 use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
-use crate::db::models::{default_account_class, Account, BalanceSnapshot};
+use crate::db::models::{
+    default_account_class, default_include_in_cash_flow, Account, BalanceSnapshot,
+};
 use crate::error::{AppError, AppResult};
+use crate::services::reconciliation::{self, AccountDetail, BalanceWarning};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_accounts).post(create_account))
         .route("/check-in", post(bulk_balance_check_in))
+        .route("/balance-warnings", get(balance_warnings))
+        .route("/{id}/detail", get(account_detail))
         .route("/{id}", get(get_account).patch(update_account).delete(delete_account))
         .route("/{id}/snapshots", get(list_snapshots).post(upsert_snapshot))
 }
@@ -55,6 +60,8 @@ struct CreateAccountRequest {
     current_balance_cents: i64,
     #[serde(default = "default_true")]
     include_in_net_worth: bool,
+    /// Defaults by account type (off for investment, retirement and HSA accounts).
+    include_in_cash_flow: Option<bool>,
     #[serde(default)]
     notes: String,
 }
@@ -82,9 +89,10 @@ async fn create_account(
         r#"
         INSERT INTO accounts (
             id, name, institution, account_type, account_class, last_four,
-            current_balance_cents, balance_updated_at, include_in_net_worth, notes
+            current_balance_cents, balance_updated_at, include_in_net_worth, notes,
+            include_in_cash_flow
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         "#,
     )
     .bind(&id)
@@ -97,6 +105,10 @@ async fn create_account(
     .bind(&today)
     .bind(if req.include_in_net_worth { 1 } else { 0 })
     .bind(&req.notes)
+    .bind(
+        req.include_in_cash_flow
+            .unwrap_or_else(|| default_include_in_cash_flow(&req.account_type)),
+    )
     .execute(&state.pool)
     .await?;
 
@@ -130,6 +142,7 @@ struct UpdateAccountRequest {
     last_four: Option<String>,
     current_balance_cents: Option<i64>,
     include_in_net_worth: Option<bool>,
+    include_in_cash_flow: Option<bool>,
     is_archived: Option<bool>,
     notes: Option<String>,
 }
@@ -151,11 +164,22 @@ async fn update_account(
     let new_type = req.account_type.unwrap_or(existing.account_type);
     let new_class = req.account_class.unwrap_or(existing.account_class);
     let new_last4 = req.last_four.or(existing.last_four);
-    let new_bal = req.current_balance_cents.unwrap_or(existing.current_balance_cents);
+    // Only a balance that actually differs counts as a manual balance update. Clients that echo
+    // the stored balance back on an unrelated edit (rename, notes, ...) must not stamp today's
+    // date on it: that writes a stale "manual" snapshot that outranks every older-dated
+    // statement and blocks later statement imports from updating the current balance.
+    let changed_bal = req
+        .current_balance_cents
+        .filter(|&bal| bal != existing.current_balance_cents);
+    let new_bal = changed_bal.unwrap_or(existing.current_balance_cents);
     let new_nw = req
         .include_in_net_worth
         .map(|b| if b { 1 } else { 0 })
         .unwrap_or(existing.include_in_net_worth);
+    let new_cash_flow = req
+        .include_in_cash_flow
+        .map(|b| if b { 1 } else { 0 })
+        .unwrap_or(existing.include_in_cash_flow);
     let new_arch = req
         .is_archived
         .map(|b| if b { 1 } else { 0 })
@@ -163,7 +187,7 @@ async fn update_account(
     let new_notes = req.notes.unwrap_or(existing.notes);
 
     let today = crate::date_util::today_str();
-    let bal_updated = if req.current_balance_cents.is_some() {
+    let bal_updated = if changed_bal.is_some() {
         Some(today.clone())
     } else {
         existing.balance_updated_at
@@ -174,7 +198,8 @@ async fn update_account(
         UPDATE accounts
         SET name = ?1, institution = ?2, account_type = ?3, account_class = ?4,
             last_four = ?5, current_balance_cents = ?6, balance_updated_at = ?7,
-            include_in_net_worth = ?8, is_archived = ?9, notes = ?10, updated_at = datetime('now')
+            include_in_net_worth = ?8, is_archived = ?9, notes = ?10,
+            include_in_cash_flow = ?12, updated_at = datetime('now')
         WHERE id = ?11
         "#,
     )
@@ -189,10 +214,11 @@ async fn update_account(
     .bind(new_arch)
     .bind(&new_notes)
     .bind(&id)
+    .bind(new_cash_flow)
     .execute(&state.pool)
     .await?;
 
-    if let Some(bal) = req.current_balance_cents {
+    if let Some(bal) = changed_bal {
         sqlx::query(
             r#"
             INSERT INTO balance_snapshots (id, account_id, snapshot_date, balance_cents, source, notes)
@@ -375,4 +401,21 @@ async fn bulk_balance_check_in(
         "updated": req.entries.len(),
         "snapshot_date": date
     })))
+}
+
+/// Balance history reconciled against transfers and activity, with the account's transfers.
+async fn account_detail(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<AccountDetail>> {
+    Ok(Json(reconciliation::account_detail(&state.pool, &id).await?))
+}
+
+/// Periods where an account's balance moved more than its recorded activity explains.
+async fn balance_warnings(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+) -> AppResult<Json<Vec<BalanceWarning>>> {
+    Ok(Json(reconciliation::all_warnings(&state.pool).await?))
 }

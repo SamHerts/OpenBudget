@@ -91,6 +91,7 @@ async fn create_mortgage(
     .bind(&req.notes)
     .execute(&state.pool)
     .await?;
+    crate::services::mortgage_splits::rebuild(&state.pool).await?;
 
     let row = sqlx::query_as::<_, MortgageStatement>(
         "SELECT * FROM mortgage_statements WHERE id = ?1",
@@ -106,11 +107,14 @@ async fn delete_mortgage(
     AuthUser(_): AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    delete_row_or_not_found(
+    let res = delete_row_or_not_found(
         &state.pool,
         "DELETE FROM mortgage_statements WHERE id = ?1",
         &id,
         "Mortgage statement not found",
     )
-    .await
+    .await?;
+    // Another statement may now be the unique match for a payment.
+    crate::services::mortgage_splits::rebuild(&state.pool).await?;
+    Ok(res)
 }

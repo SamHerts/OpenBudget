@@ -6,6 +6,7 @@ use serde::Deserialize;
 use crate::api::OverviewQuery;
 use crate::auth::AuthUser;
 use crate::error::AppResult;
+use crate::services::analytics::saved;
 use crate::services::analytics::{
     compute_dashboard_overview, compute_net_worth_history, MonthlyDashboardOverview, NetWorthPoint,
 };
@@ -15,6 +16,30 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/overview", get(monthly_overview))
         .route("/net-worth", get(net_worth_history))
+        .route("/savings-target", get(get_savings_target).put(put_savings_target))
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct SavingsTarget {
+    /// Monthly Saved/Invested target in cents; `null` when none is set.
+    monthly_target_cents: Option<i64>,
+}
+
+async fn get_savings_target(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+) -> AppResult<Json<SavingsTarget>> {
+    Ok(Json(SavingsTarget { monthly_target_cents: saved::monthly_target(&state.pool).await? }))
+}
+
+/// Sets the monthly Saved/Invested target; `null` or 0 clears it.
+async fn put_savings_target(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Json(req): Json<SavingsTarget>,
+) -> AppResult<Json<SavingsTarget>> {
+    let monthly_target_cents = saved::set_monthly_target(&state.pool, req.monthly_target_cents).await?;
+    Ok(Json(SavingsTarget { monthly_target_cents }))
 }
 
 async fn monthly_overview(

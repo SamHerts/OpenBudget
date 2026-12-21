@@ -5,8 +5,8 @@ use regex::Regex;
 
 use crate::parsers::pdf::{
     detect_account_last_four, detect_year_from_text, extract_money_tokens,
-    extract_period_end_date, first_date_after_label, first_money_after_label,
-    resolve_statement_row_date,
+    extract_period_end_date, first_date_after_label, first_money_after_label, fmt_cents,
+    resolve_statement_row_date, ActivityRows,
 };
 use crate::parsers::{
     compute_tx_dedup_hash, parse_date_flexible, parse_money_cents, ParsedDocument,
@@ -46,6 +46,21 @@ static UWCU_VISA_TX_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static ALLY_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*(\d{2}/\d{2}/\d{4})\s{2,}(\S.*?)\s{2,}(-?\$[\d,]+\.\d{2})\s+(-?\$[\d,]+\.\d{2})\s+(-?\$[\d,]+\.\d{2})\s*$",
+    )
+    .unwrap()
+});
+static ALLY_BALANCE_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(\d{2}/\d{2}/\d{4})\s{2,}(Beginning|Ending)\s+Balance\s+(-?\$[\d,]+\.\d{2})\s*$")
+        .unwrap()
+});
+static ALLY_ACCOUNT_NUMBER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Account\s+Number:\s*x{3,}(\d{4})\b").unwrap());
+static ALLY_PRODUCT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Product:\s*(.+?)\s{2,}").unwrap());
+
 static M1_HYSA_CELL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(\d{4}-\d{2}-\d{2})\s+([A-Za-z][^$\r\n]{1,65}?)\s{2,}([\-+]?\$?\(?[\d,]+\.\d{2}\)?)",
@@ -522,3 +537,153 @@ pub(super) fn parse_m1_hysa_statement(text: &str) -> ParsedDocument {
     }
 }
 
+
+/// Deterministic parser for Ally Bank deposit statements (savings, checking, money market).
+///
+/// Reads every row of each account's Activity table, joining the indented lines under a
+/// row ("Requested transfer to ...", "M1 Cash Acct Deposit") into its description, and
+/// checks that the rows add up: each row's running balance, and beginning balance plus
+/// all rows equal to the ending balance. Rows other than interest and fees are transfers.
+pub(super) fn parse_ally_statement(text: &str) -> ParsedDocument {
+    let mut warnings = Vec::new();
+    let mut rows = ActivityRows::default();
+    let mut beginning: Option<i64> = None;
+    let mut ending: Option<i64> = None;
+    let mut ending_date: Option<String> = None;
+    let mut running: Option<i64> = None;
+    let mut balance_breaks = 0usize;
+
+    // (date, first line, continuation lines, amount)
+    let mut pending: Option<(String, String, Vec<String>, i64)> = None;
+    let flush = |pending: &mut Option<(String, String, Vec<String>, i64)>,
+                     rows: &mut ActivityRows| {
+        let Some((date, head, cont, amount)) = pending.take() else {
+            return;
+        };
+        let detail = cont.join(" ");
+        let raw = if detail.is_empty() {
+            head.clone()
+        } else {
+            format!("{head} {detail}")
+        };
+        let lower = raw.to_lowercase();
+        let is_transfer = !(lower.contains("interest") || lower.contains("fee"));
+        // The detail line names the counterparty; the head is only the rail ("ACH Withdrawal").
+        let merchant_src = cont.first().cloned().unwrap_or(head);
+        rows.push(date, normalize_merchant_name(&merchant_src), raw, amount, is_transfer, None);
+    };
+
+    let mut in_activity = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("activity") || trimmed.to_lowercase().starts_with("activity (") {
+            in_activity = true;
+            continue;
+        }
+        if !in_activity {
+            continue;
+        }
+        if let Some(cap) = ALLY_BALANCE_ROW_RE.captures(line) {
+            flush(&mut pending, &mut rows);
+            let Some(bal) = parse_money_cents(&cap[3]) else {
+                continue;
+            };
+            if cap[2].eq_ignore_ascii_case("beginning") {
+                beginning.get_or_insert(bal);
+                running = Some(bal);
+            } else {
+                ending = Some(bal);
+                ending_date = parse_date_flexible(&cap[1], None);
+                in_activity = false;
+            }
+            continue;
+        }
+        if let Some(cap) = ALLY_ROW_RE.captures(line) {
+            flush(&mut pending, &mut rows);
+            let (Some(date), Some(credit), Some(debit), Some(bal)) = (
+                parse_date_flexible(&cap[1], None),
+                parse_money_cents(&cap[3]),
+                parse_money_cents(&cap[4]),
+                parse_money_cents(&cap[5]),
+            ) else {
+                continue;
+            };
+            // Debits print as "-$1,500.00"; tolerate a debit printed without its sign.
+            let amount = credit.abs() - debit.abs();
+            if let Some(prev) = running
+                && prev + amount != bal
+            {
+                balance_breaks += 1;
+            }
+            running = Some(bal);
+            pending = Some((date, cap[2].trim().to_string(), Vec::new(), amount));
+            continue;
+        }
+        if trimmed.is_empty() {
+            flush(&mut pending, &mut rows);
+            continue;
+        }
+        if let Some((_, _, cont, _)) = pending.as_mut() {
+            cont.push(trimmed.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    flush(&mut pending, &mut rows);
+
+    ending = ending.or_else(|| first_money_after_label(text, &["ending balance, as of [0-9/]+"]));
+    let statement_date =
+        ending_date.or_else(|| first_date_after_label(text, &["ending balance, as of"], None));
+
+    if let (Some(b), Some(e)) = (beginning, ending) {
+        let total = rows.total();
+        if b + total != e {
+            warnings.push(format!(
+                "Activity does not add up: beginning balance {} plus {} of activity is {}, but the statement ends at {}. Some rows may be missing.",
+                fmt_cents(b),
+                fmt_cents(total),
+                fmt_cents(b + total),
+                fmt_cents(e)
+            ));
+        }
+    } else {
+        warnings.push("Could not find the Activity table's beginning and ending balances; activity was not checked.".to_string());
+    }
+    if balance_breaks > 0 {
+        warnings.push(format!(
+            "{balance_breaks} activity row(s) do not match the running balance column."
+        ));
+    }
+
+    let accounts: std::collections::BTreeSet<String> = ALLY_ACCOUNT_NUMBER_RE
+        .captures_iter(text)
+        .map(|c| c[1].to_string())
+        .collect();
+    if accounts.len() > 1 {
+        warnings.push(format!(
+            "This combined statement covers {} accounts; all their activity is staged into the one account selected here.",
+            accounts.len()
+        ));
+    }
+    let product = ALLY_PRODUCT_RE
+        .captures(text)
+        .map(|c| c[1].trim().to_string())
+        .unwrap_or_else(|| "Savings Account".to_string());
+    let account_type = if product.to_lowercase().contains("checking") {
+        "checking"
+    } else {
+        "savings"
+    };
+
+    ParsedDocument {
+        document_kind: "statement".to_string(),
+        parser_used: "Ally Bank Statement Parser".to_string(),
+        detected_institution: Some("Ally Bank".to_string()),
+        detected_account_last_four: accounts.into_iter().next(),
+        suggested_account_name: Some(format!("Ally {product}")),
+        suggested_account_type: Some(account_type.to_string()),
+        statement_date,
+        ending_balance_cents: ending,
+        transactions: rows.rows,
+        warnings,
+        ..ParsedDocument::default()
+    }
+}

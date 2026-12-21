@@ -196,6 +196,9 @@ pub struct TaxesOverviewResponse {
     pub returns: Vec<TaxReturnView>,
     pub w2s: Vec<W2Form>,
     pub reconciliation: Vec<YearlyTaxReconciliation>,
+    /// Withdrawals out of retirement accounts and HSAs (all years, newest first): each
+    /// should come with a 1099-R or 1099-SA and may be taxable.
+    pub retirement_withdrawals: Vec<crate::services::analytics::saved::RetirementWithdrawal>,
 }
 
 /// Annual IRS employee deferral limits `(401k, HSA family, HSA self-only)` in cents.
@@ -308,9 +311,13 @@ pub async fn compute_taxes_overview(pool: &SqlitePool) -> AppResult<TaxesOvervie
         });
     }
 
+    let retirement_withdrawals =
+        crate::services::analytics::saved::retirement_withdrawals(pool, None, None).await?;
+
     Ok(TaxesOverviewResponse {
         returns,
         w2s,
         reconciliation,
+        retirement_withdrawals,
     })
 }

@@ -30,6 +30,7 @@ interface CashflowChartRow {
   spendingCents: number;
   netCents: number;
   savingsRatePct: number;
+  savedInvestedCents: number;
 }
 
 function CashflowTooltip({
@@ -73,6 +74,12 @@ function CashflowTooltip({
             <span>{formatPct(row.savingsRatePct)}</span>
           </div>
         )}
+        {row.savedInvestedCents !== 0 && (
+          <div className="flex items-center justify-between gap-4 text-[11px] text-slate-400">
+            <span>Saved & Invested</span>
+            <span>{formatMoney(row.savedInvestedCents)}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -97,6 +104,7 @@ export function CashflowTrendChart({
     spendingCents: d.spending_cents,
     netCents: d.net_cents,
     savingsRatePct: d.savings_rate_pct,
+    savedInvestedCents: d.saved_invested_cents,
   }));
 
   if (chartData.length === 0) {

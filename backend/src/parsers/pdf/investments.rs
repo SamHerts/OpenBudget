@@ -5,10 +5,11 @@ use regex::Regex;
 
 use crate::parsers::pdf::{
     detect_account_last_four, extract_money_tokens, extract_period_dates, first_date_after_label,
-    first_money_after_label,
+    first_money_after_label, fmt_cents, ActivityRows,
 };
 use crate::parsers::{
-    parse_money_cents, ParsedDocument, StagedHolding, StagedInvestmentStatement,
+    parse_date_flexible, parse_money_cents, ParsedDocument, StagedHolding,
+    StagedInvestmentStatement,
 };
 
 static M1_HERO_RE: LazyLock<Regex> =
@@ -27,6 +28,20 @@ static M1_INSTRUMENT_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+
+/// M1 activity row: record date, activity date, then the remaining columns.
+static M1_ACTIVITY_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(\d{2}/\d{2}/\d{4})\s+\d{2}/\d{2}/\d{4}\s+(\S.*?)\s*$").unwrap()
+});
+static TRAILING_MONEY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$?\(?-?\$?[\d,]+\.\d{2}\)?$").unwrap());
+static COLUMN_GAP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s{2,}").unwrap());
+
+/// Apex activity row: transaction code, MM/DD/YY date, account type (C/O/M...), rest.
+static APEX_ACTIVITY_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*([A-Z0-9][A-Z0-9 ]*?)\s+(\d{2}/\d{2}/\d{2})\s+[A-Z]\s+(\S.*?)\s*$").unwrap()
+});
+static APEX_SEN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"SEN\((\d+)\)").unwrap());
 
 static APEX_ACCT_NUM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)ACCOUNT\s+NUMBER\s+([A-Z0-9\-]+)").unwrap());
@@ -329,6 +344,8 @@ pub(super) fn parse_m1_brokerage_statement(text: &str) -> ParsedDocument {
         ending_balance = parse_money_cents(&cap[1]);
     }
 
+    let (activity, mut warnings) = parse_m1_activity(text, page1);
+
     // 2. Parse Financial instrument information map (Symbol -> Full Description)
     let mut instrument_names: HashMap<String, String> = HashMap::new();
     let mut in_instruments = false;
@@ -476,7 +493,7 @@ pub(super) fn parse_m1_brokerage_statement(text: &str) -> ParsedDocument {
         suggested_account_type: Some(acct_name.1.to_string()),
         statement_date,
         ending_balance_cents: ending_balance,
-        transactions: Vec::new(),
+        transactions: activity,
         paystub: None,
         bill: None,
         mortgage: None,
@@ -485,8 +502,87 @@ pub(super) fn parse_m1_brokerage_statement(text: &str) -> ParsedDocument {
         investment_statement: inv_stmt,
         csv_headers: None,
         csv_sample_rows: None,
-        warnings: Vec::new(),
+        warnings: std::mem::take(&mut warnings),
     }
+}
+
+/// Reads an M1 brokerage statement's Activity table.
+///
+/// Returns the money moving into or out of the account ("Cash movement" rows: ACH
+/// deposits, transfers to the M1 cash account, withdrawals) as transfer transactions.
+/// Dividends, trades, interest and fees stay inside the account and are summarized on
+/// the investment statement instead. Every row's Net still counts toward the add-up
+/// check: the rows must sum to the change in the account's cash balance.
+fn parse_m1_activity(text: &str, page1: &str) -> (Vec<crate::parsers::StagedTransaction>, Vec<String>) {
+    let mut rows = ActivityRows::default();
+    let mut warnings = Vec::new();
+    let mut net_total: i64 = 0;
+    let mut row_count = 0usize;
+    let mut unreadable = 0usize;
+
+    for line in text.lines() {
+        let Some(cap) = M1_ACTIVITY_ROW_RE.captures(line) else {
+            continue;
+        };
+        let cols: Vec<&str> = COLUMN_GAP_RE.split(&cap[2]).collect();
+        let last = cols.last().copied().unwrap_or_default();
+        let Some(net) = TRAILING_MONEY_RE
+            .is_match(last)
+            .then(|| parse_money_cents(last))
+            .flatten()
+        else {
+            unreadable += 1;
+            continue;
+        };
+        row_count += 1;
+        net_total += net;
+
+        if !cols[0].eq_ignore_ascii_case("cash movement") || net == 0 {
+            continue;
+        }
+        let Some(date) = parse_date_flexible(&cap[1], None) else {
+            continue;
+        };
+        let desc = cols.get(1).copied().unwrap_or("Cash movement").trim();
+        rows.push(
+            date,
+            format!("M1 {desc}"),
+            format!("Cash movement: {desc}"),
+            net,
+            true,
+            None,
+        );
+    }
+
+    let on_line = |label: &str| {
+        page1
+            .lines()
+            .find_map(|l| money_tokens_after_substring(l, label))
+            .and_then(|v| v.first().copied())
+    };
+    let (opening, closing) = (on_line("opening balance"), on_line("closing balance"));
+    match (opening, closing) {
+        (Some(o), Some(c)) if row_count > 0 || o != c => {
+            if o + net_total != c {
+                warnings.push(format!(
+                    "Activity does not add up: cash opened at {}, the {} activity rows net {}, but cash closed at {}. Some rows may be missing.",
+                    fmt_cents(o),
+                    row_count,
+                    fmt_cents(net_total),
+                    fmt_cents(c)
+                ));
+            }
+        }
+        (Some(_), Some(_)) => {}
+        _ => warnings.push(
+            "Could not find the cash opening and closing balances; activity was not checked."
+                .to_string(),
+        ),
+    }
+    if unreadable > 0 {
+        warnings.push(format!("{unreadable} activity row(s) had no readable Net amount."));
+    }
+    (rows.rows, warnings)
 }
 
 /// Remove the single vertical rotated margin letter ("IRA ACCOUNT") that Apex PDFs place at column 0.
@@ -842,6 +938,8 @@ pub(super) fn parse_apex_m1_ira_statement(text: &str) -> ParsedDocument {
         holdings: merged,
     });
 
+    let (funds, funds_warnings) = parse_apex_funds(text);
+
     ParsedDocument {
         document_kind: "balance_statement".to_string(),
         parser_used: "Apex Clearing / M1 IRA Statement Parser".to_string(),
@@ -851,7 +949,7 @@ pub(super) fn parse_apex_m1_ira_statement(text: &str) -> ParsedDocument {
         suggested_account_type: Some(acct_type.to_string()),
         statement_date,
         ending_balance_cents: ending_balance,
-        transactions: Vec::new(),
+        transactions: funds,
         paystub: None,
         bill: None,
         mortgage: None,
@@ -860,13 +958,165 @@ pub(super) fn parse_apex_m1_ira_statement(text: &str) -> ParsedDocument {
         investment_statement: inv_stmt,
         csv_headers: None,
         csv_sample_rows: None,
-        warnings: Vec::new(),
+        warnings: funds_warnings,
     }
 }
 
 /// Deterministic parser for Charles Schwab Workplace 401(k) / Retirement Plan statements.
 /// Extracts period & YTD contributions, employer match, fees, market gain/loss, vested balance,
 /// and per-fund asset allocation & holdings.
+/// Reads the "Funds Paid and Received" section of an Apex statement.
+///
+/// ACH deposits and withdrawals, wires and distributions become transfer transactions,
+/// keyed by Apex's SEN reference. "CONTRIBUTION 2026" lines are IRS memo entries for the
+/// same deposits and are skipped; "XFER ... FFS" lines are internal cash sweeps. The rows
+/// must add up to the section's "Total Funds Paid And Received" debit and credit totals.
+fn parse_apex_funds(text: &str) -> (Vec<crate::parsers::StagedTransaction>, Vec<String>) {
+    let mut rows = ActivityRows::default();
+    let mut warnings = Vec::new();
+    let lines: Vec<String> = text.lines().map(strip_apex_margin).collect();
+    let (mut debits, mut credits) = (0i64, 0i64);
+    let mut memo_count = 0usize;
+    let mut unknown: Vec<String> = Vec::new();
+    let mut totals: Option<Vec<i64>> = None;
+    let mut in_section = false;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let squashed: String = line.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
+        if squashed.contains("TOTALFUNDSPAIDANDRECEIVED") {
+            totals = Some(extract_money_tokens(line));
+            in_section = false;
+            continue;
+        }
+        if squashed.contains("FUNDSPAIDANDRECEIVED") {
+            in_section = true;
+            continue;
+        }
+        if squashed.starts_with("SECURITIESRECEIVEDANDDELIVERED") || squashed.starts_with("TOTAL") {
+            in_section = false;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some(cap) = APEX_ACTIVITY_ROW_RE.captures(line) else {
+            continue;
+        };
+        let cols: Vec<&str> = COLUMN_GAP_RE.split(&cap[3]).collect();
+        let desc = cols[0].trim().to_uppercase();
+        if desc.contains("CONTRIBUTION") {
+            memo_count += 1;
+            continue;
+        }
+        // Year-end IRS valuation memo; not a cash amount.
+        if desc.starts_with("FAIR MARKET VALUE") {
+            continue;
+        }
+        let last = cols.last().copied().unwrap_or_default();
+        let Some(amount) = (cols.len() > 1 && last.contains('.'))
+            .then(|| parse_money_cents(last))
+            .flatten()
+            .map(i64::abs)
+        else {
+            unknown.push(desc);
+            continue;
+        };
+        // Income paid in cash stays in the account.
+        if matches!(cap[1].trim(), "DIVIDEND" | "INTEREST" | "SUB PAY") {
+            credits += amount;
+            continue;
+        }
+        if desc.starts_with("XFER CASH FROM") {
+            debits += amount;
+            continue;
+        }
+        if desc.starts_with("XFER") && desc.ends_with("TO CASH") {
+            credits += amount;
+            continue;
+        }
+        let inflow = desc.contains("DEPOSIT") || desc.contains("WIRE IN") || desc.contains("RECEIVED");
+        let outflow = desc.contains("WITHDRAW")
+            || desc.contains("DISBURSE")
+            || desc.contains("DISTRIBUTION")
+            || desc.contains("WIRE OUT");
+        if inflow == outflow {
+            unknown.push(desc);
+            continue;
+        }
+        let Some(date) = parse_date_flexible(&cap[2], None) else {
+            continue;
+        };
+        let sen = lines
+            .iter()
+            .skip(idx + 1)
+            .take(2)
+            .find_map(|l| APEX_SEN_RE.captures(l).map(|c| c[1].to_string()));
+        let signed = if inflow {
+            credits += amount;
+            amount
+        } else {
+            debits += amount;
+            -amount
+        };
+        let label = clean_whitespace(cols[0]);
+        rows.push(
+            date,
+            format!("IRA {}", title_case(&label)),
+            label,
+            signed,
+            true,
+            sen.map(|s| format!("apex-sen:{s}")),
+        );
+    }
+
+    let deposits = rows.rows.iter().filter(|t| t.amount_cents > 0).count();
+    if memo_count > 0 && memo_count != deposits {
+        warnings.push(format!(
+            "Found {memo_count} contribution memo line(s) but {deposits} deposit(s); some deposits may be missing."
+        ));
+    }
+    let (want_debits, want_credits) = match totals.as_deref() {
+        Some([d, c, ..]) => (Some(*d), Some(*c)),
+        // A lone total is the only non-empty column.
+        Some([t]) if debits == 0 => (Some(0), Some(*t)),
+        Some([t]) if credits == 0 => (Some(*t), Some(0)),
+        _ => (None, None),
+    };
+    if let (Some(wd), Some(wc)) = (want_debits, want_credits)
+        && (wd != debits || wc != credits)
+    {
+        warnings.push(format!(
+            "Funds Paid and Received does not add up: rows total {} debits and {} credits, but the statement totals are {} and {}.",
+            fmt_cents(debits),
+            fmt_cents(credits),
+            fmt_cents(wd),
+            fmt_cents(wc)
+        ));
+    }
+    if !unknown.is_empty() {
+        warnings.push(format!(
+            "Unrecognized Funds Paid and Received line(s), not imported: {}",
+            unknown.join(", ")
+        ));
+    }
+    (rows.rows, warnings)
+}
+
+fn title_case(s: &str) -> String {
+    s.split_whitespace()
+        .map(|w| {
+            if w.len() <= 3 && w.chars().all(|c| c.is_ascii_uppercase()) {
+                return w.to_string();
+            }
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn parse_schwab_401k_statement(text: &str) -> ParsedDocument {
     let (period_start, period_end) = extract_period_dates(text);
     let statement_date = period_end

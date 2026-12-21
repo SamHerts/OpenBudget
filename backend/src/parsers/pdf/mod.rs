@@ -27,7 +27,7 @@ use crate::db::models::ParserProfile;
 use crate::parsers::{parse_date_flexible, parse_money_cents, ParsedDocument};
 
 use self::institutions::{
-    parse_amex_statement, parse_m1_hysa_statement, parse_uwcu_statement,
+    parse_ally_statement, parse_amex_statement, parse_m1_hysa_statement, parse_uwcu_statement,
     parse_uwcu_visa_statement,
 };
 use self::investments::{
@@ -161,6 +161,11 @@ fn is_form_1040(lower: &str) -> bool {
 fn is_w2_form(lower: &str) -> bool {
     (lower.contains("wage and tax statement") || lower.contains("form w-2"))
         && (lower.contains("wages, tips") || lower.contains("federal income tax withheld"))
+}
+
+/// Ally's own statements, not other banks' statements listing "ALLY BANK" transfers.
+fn is_ally_statement(lower: &str) -> bool {
+    lower.contains("ally bank member fdic") || lower.contains("877-247-ally")
 }
 
 fn is_mortgage_statement(lower: &str) -> bool {
@@ -397,6 +402,69 @@ pub(super) fn resolve_statement_row_date(
     })
 }
 
+/// Builds [`StagedTransaction`]s for statement activity rows, numbering repeats of the same
+/// (date, amount, description) so each gets a distinct, stable dedup hash.
+#[derive(Default)]
+pub(super) struct ActivityRows {
+    seen: HashMap<(String, i64, String), usize>,
+    pub rows: Vec<crate::parsers::StagedTransaction>,
+}
+
+impl ActivityRows {
+    pub fn push(
+        &mut self,
+        tx_date: String,
+        merchant: String,
+        raw_description: String,
+        amount_cents: i64,
+        is_transfer: bool,
+        external_tx_id: Option<String>,
+    ) {
+        let key = (tx_date.clone(), amount_cents, raw_description.to_lowercase());
+        let occurrence = *self.seen.entry(key).and_modify(|c| *c += 1).or_insert(0);
+        let dedup_hash = crate::parsers::compute_tx_dedup_hash(
+            &tx_date,
+            amount_cents,
+            &raw_description,
+            occurrence,
+        );
+        self.rows.push(crate::parsers::StagedTransaction {
+            tx_date,
+            post_date: None,
+            merchant,
+            raw_description,
+            amount_cents,
+            category_id: None,
+            category_name: None,
+            is_transfer,
+            external_tx_id,
+            dedup_hash,
+            is_duplicate: false,
+            include: true,
+            notes: String::new(),
+        });
+    }
+
+    pub fn total(&self) -> i64 {
+        self.rows.iter().map(|t| t.amount_cents).sum()
+    }
+}
+
+/// Formats cents as `$1,234.56` / `-$1,234.56` for parser warnings.
+pub(super) fn fmt_cents(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    let dollars = (abs / 100).to_string();
+    let mut grouped = String::new();
+    for (i, ch) in dollars.chars().enumerate() {
+        if i > 0 && (dollars.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    format!("{sign}${grouped}.{:02}", abs % 100)
+}
+
 /// Word-boundary institution detector (never matches "chase" inside "purchase"!).
 pub(super) fn detect_institution(text: &str) -> Option<String> {
     let head: String = text.lines().take(120).collect::<Vec<_>>().join("\n");
@@ -479,6 +547,15 @@ pub fn parse_pdf_text(
         {
             return parse_m1_hysa_statement(text);
         }
+    }
+
+    // Ally deposit statements, with or without activity (interest-only months are still
+    // statements: the interest row explains the balance change).
+    if (forced_kind.is_none()
+        || matches!(forced_kind, Some("statement") | Some("balance_statement")))
+        && is_ally_statement(&lower)
+    {
+        return parse_ally_statement(text);
     }
 
     if forced_kind.is_none() || forced_kind == Some("balance_statement") {

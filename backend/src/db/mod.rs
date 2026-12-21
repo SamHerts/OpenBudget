@@ -63,6 +63,16 @@ pub async fn init_db(config: &AppConfig) -> anyhow::Result<SqlitePool> {
 
     seed_defaults(&pool).await?;
 
+    // Link transfer pairs already in the ledger (e.g. after upgrading to transfer tracking).
+    // Idempotent; a failure here must not keep the app from starting.
+    if let Err(e) = crate::services::transfers::auto_match(&pool).await {
+        tracing::warn!("automatic transfer matching at startup failed: {e}");
+    }
+    // Split mortgage payments into principal / interest / escrow (derived data).
+    if let Err(e) = crate::services::mortgage_splits::rebuild(&pool).await {
+        tracing::warn!("rebuilding mortgage payment splits at startup failed: {e}");
+    }
+
     Ok(pool)
 }
 

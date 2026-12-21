@@ -475,6 +475,12 @@ pub async fn reparse_payload(
     })
 }
 
+impl ReparsedPayload {
+    pub fn into_parsed(self) -> ParsedDocument {
+        self.parsed
+    }
+}
+
 /// Store a re-parsed payload and put the document back into staging.
 pub async fn write_reparsed_payload(
     conn: &mut sqlx::SqliteConnection,
@@ -584,6 +590,8 @@ pub struct CommitResult {
     pub transactions_inserted: usize,
     pub transactions_skipped: usize,
     pub balance_snapshot_recorded: bool,
+    /// Transfer pairs linked automatically by this commit.
+    pub transfers_linked: usize,
     pub paystub_id: Option<String>,
     pub bill_payment_id: Option<String>,
     pub mortgage_statement_id: Option<String>,
@@ -593,7 +601,7 @@ pub struct CommitResult {
     pub holdings_inserted: usize,
 }
 
-async fn commit_transactions(
+pub(crate) async fn commit_transactions(
     tx_db: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     doc_id: &str,
     account_id: Option<&str>,
@@ -1140,12 +1148,18 @@ pub async fn commit_document(
     .execute(&mut *tx_db)
     .await?;
 
+    // Link the new rows to the other side of any transfer already in the ledger.
+    let transfers_linked = crate::services::transfers::auto_match_in(&mut tx_db).await?.linked;
+    // Split new mortgage payments (or payments billed by a new mortgage statement).
+    crate::services::mortgage_splits::rebuild_in(&mut tx_db).await?;
+
     tx_db.commit().await?;
 
     Ok(CommitResult {
         document_id: doc_id.to_string(),
         transactions_inserted: inserted,
         transactions_skipped: skipped,
+        transfers_linked,
         balance_snapshot_recorded: snapshot_recorded,
         paystub_id,
         bill_payment_id,

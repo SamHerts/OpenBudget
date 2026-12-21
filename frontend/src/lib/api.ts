@@ -1,5 +1,10 @@
 import type {
+  ActivityImportReport,
   Account,
+  AccountDetail,
+  BalanceWarning,
+  ReturnsRange,
+  ReturnsReport,
   AiChatHistoryItem,
   AiStatus,
   AiStreamEvent,
@@ -7,6 +12,7 @@ import type {
   AuthStatus,
   BalanceSnapshot,
   BillStatusItem,
+  BudgetMonthResponse,
   BudgetNormalizeMethod,
   BudgetSuggestionsResponse,
   CategorizationRule,
@@ -58,6 +64,10 @@ import type {
   TaxReturn,
   TransactionExpanded,
   TransactionsPage,
+  Transfer,
+  TransferKind,
+  TransferCandidate,
+  TransferMatchSummary,
   TransactionsQueryParams,
   TransactionsSummaryResponse,
   UiContextSnapshot,
@@ -157,6 +167,11 @@ export const api = {
   dashboardOverview: (params: string | OverviewQueryParams) =>
     request<MonthlyDashboardOverview>(`/dashboard/overview?${buildOverviewQuery(params)}`),
   netWorthHistory: (months = 12) => request<NetWorthPoint[]>(`/dashboard/net-worth?months=${months}`),
+  setSavingsTarget: (monthlyTargetCents: number | null) =>
+    request<{ monthly_target_cents: number | null }>('/dashboard/savings-target', {
+      method: 'PUT',
+      body: JSON.stringify({ monthly_target_cents: monthlyTargetCents }),
+    }),
 
   // Accounts & Snapshots
   listAccounts: () => request<Account[]>('/accounts'),
@@ -166,6 +181,9 @@ export const api = {
     request<Account>(`/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/accounts/${id}`, { method: 'DELETE' }),
   listSnapshots: (accountId: string) => request<BalanceSnapshot[]>(`/accounts/${accountId}/snapshots`),
+  getAccountDetail: (accountId: string) =>
+    request<AccountDetail>(`/accounts/${encodeURIComponent(accountId)}/detail`),
+  listBalanceWarnings: () => request<BalanceWarning[]>('/accounts/balance-warnings'),
   upsertSnapshot: (accountId: string, body: { snapshot_date: string; balance_cents: number; notes?: string }) =>
     request<BalanceSnapshot>(`/accounts/${accountId}/snapshots`, {
       method: 'POST',
@@ -183,6 +201,10 @@ export const api = {
 
   // Categories
   listCategories: () => request<Category[]>('/categories'),
+  getBudgetMonth: (month?: string) =>
+    request<BudgetMonthResponse>(
+      `/budgets/month${month ? `?month=${encodeURIComponent(month)}` : ''}`
+    ),
   getBudgetSuggestions: (params?: {
     months?: number;
     method?: BudgetNormalizeMethod;
@@ -230,6 +252,28 @@ export const api = {
   deleteTransaction: (id: string) =>
     request<{ ok: boolean }>(`/transactions/${id}`, { method: 'DELETE' }),
 
+  // Transfers between accounts
+  listTransfers: (accountId?: string) =>
+    request<Transfer[]>(
+      `/transfers${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ''}`,
+    ),
+  autoMatchTransfers: () =>
+    request<TransferMatchSummary>('/transfers/auto-match', { method: 'POST' }),
+  transferCandidates: (txId: string) =>
+    request<TransferCandidate[]>(`/transfers/candidates/${encodeURIComponent(txId)}`),
+  linkTransfer: (body: {
+    tx_id: string;
+    other_tx_id?: string;
+    counterparty_account_id?: string;
+  }) => request<Transfer>('/transfers', { method: 'POST', body: JSON.stringify(body) }),
+  setTransferKind: (id: string, kind: TransferKind) =>
+    request<Transfer>(`/transfers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ kind }),
+    }),
+  unlinkTransfer: (id: string) =>
+    request<{ ok: boolean }>(`/transfers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   // Inbox & Documents
   listDocuments: (status?: string) =>
     request<DocumentRecord[]>(status ? `/inbox?status=${encodeURIComponent(status)}` : '/inbox'),
@@ -250,6 +294,9 @@ export const api = {
     request<{ ingested: number; inbox_dir: string }>('/inbox/scan-folder', { method: 'POST' }),
   reparseAllStaged: () =>
     request<{ reparsed: number }>('/inbox/reparse-all', { method: 'POST' }),
+  previewStatementActivity: () => request<ActivityImportReport>('/inbox/statement-activity'),
+  importStatementActivity: () =>
+    request<ActivityImportReport>('/inbox/statement-activity', { method: 'POST' }),
   reparseDocument: (id: string, body: ReparseDocumentPayload) =>
     request<DocumentRecord>(`/inbox/${id}/reparse`, {
       method: 'POST',
@@ -355,6 +402,8 @@ export const api = {
 
   // Investments & Retirement
   investmentsOverview: () => request<InvestmentsOverviewResponse>('/investments/overview'),
+  investmentReturns: (range: ReturnsRange) =>
+    request<ReturnsReport>(`/investments/returns?range=${range}`),
   syncInvestmentDocuments: () =>
     request<SyncInvestmentDocsResult>('/investments/sync-documents', { method: 'POST' }),
   upsertInvestmentStatement: (body: UpsertInvestmentStatementPayload) =>

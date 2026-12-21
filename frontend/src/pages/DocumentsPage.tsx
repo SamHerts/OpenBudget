@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, FolderSync, HardDrive, RefreshCw, RotateCcw, Search, X } from 'lucide-react';
+import {
+  FolderOpen,
+  FolderSync,
+  HardDrive,
+  ListPlus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import { currentMonthKey } from '../lib/format';
 import type {
   Account,
+  ActivityImportReport,
   BillStatusItem,
   Category,
   CommitResult,
@@ -22,6 +32,7 @@ import { DocumentDetailPanel } from '../components/documents/DocumentDetailPanel
 import { DocumentRecordsPane } from '../components/documents/DocumentRecordsPane';
 import { DocumentReviewPane } from '../components/documents/DocumentReviewPane';
 import { DocumentTable, type DocumentSortKey } from '../components/documents/DocumentTable';
+import { StatementActivityModal } from '../components/documents/StatementActivityModal';
 import {
   formatBytes,
   KIND_LABELS,
@@ -419,6 +430,21 @@ export function DocumentsPage({
     }
   };
 
+  const [activityOpen, setActivityOpen] = useState(false);
+  const handleActivityImported = (report: ActivityImportReport) => {
+    setActivityOpen(false);
+    notify(
+      'info',
+      `Added ${plural(report.transactions_inserted, 'transaction')} from statement activity` +
+        (report.transfers_linked > 0
+          ? ` and linked ${plural(report.transfers_linked, 'transfer')}.`
+          : '.')
+    );
+    if (selectedIdRef.current) void loadDetail(selectedIdRef.current);
+    reload();
+    onDataChanged?.();
+  };
+
   const handleReparseAll = async () => {
     setBusy('reparse-all');
     setBanner(null);
@@ -670,6 +696,16 @@ export function DocumentsPage({
           )}
           <button
             type="button"
+            onClick={() => setActivityOpen(true)}
+            disabled={busy !== null}
+            title="Add the transfers, deposits and interest listed in statements imported as balances only"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-semibold hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+          >
+            <ListPlus className="h-4 w-4" />
+            Import statement activity
+          </button>
+          <button
+            type="button"
             onClick={() => void handleScanFolder()}
             disabled={busy !== null}
             title="Import new files from the watched inbox folder"
@@ -906,6 +942,11 @@ export function DocumentsPage({
         deleting={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={(withRecords) => void handleConfirmDelete(withRecords)}
+      />
+      <StatementActivityModal
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        onImported={handleActivityImported}
       />
     </div>
   );

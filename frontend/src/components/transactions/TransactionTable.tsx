@@ -5,10 +5,16 @@ import {
   ChevronRight,
   FileText,
   FileX2,
+  Link2,
   Trash2,
 } from 'lucide-react';
 import { formatMoney } from '../../lib/format';
-import type { Category, TransactionsPage as TxPage } from '../../lib/types';
+import type {
+  Category,
+  TransactionExpanded,
+  TransactionsPage as TxPage,
+} from '../../lib/types';
+import { TRANSFER_KIND_LABELS } from './TransferLinkModal';
 import {
   SimilarPropagationBanner,
   type SimilarPropagationPrompt,
@@ -27,11 +33,20 @@ interface TransactionTableProps {
   onDescribeRow: (txId: string, description: string) => Promise<void>;
   onInlineCategory: (txId: string, catId: string) => Promise<void>;
   onToggleTransfer: (txId: string, current: number) => Promise<void>;
+  /** Opens the transfer link view for a transfer-flagged row. */
+  onOpenTransfer?: (tx: TransactionExpanded) => void;
   onDelete: (txId: string) => Promise<void>;
   onApplySimilar: (mode: 'all' | 'uncategorized' | 'all_and_rule') => void;
   onDismissSimilar: () => void;
   onChangeOffset: (nextOffset: number) => void;
   onFilterMissingDoc?: () => void;
+}
+
+function transferTitle(tx: TransactionExpanded): string {
+  if (!tx.transfer_id) return 'Link this transfer to the other account';
+  const kind = tx.transfer_kind ? TRANSFER_KIND_LABELS[tx.transfer_kind] : 'Transfer';
+  const direction = tx.amount_cents < 0 ? 'to' : 'from';
+  return `${kind} ${direction} ${tx.transfer_counterparty_account_name}`;
 }
 
 export function TransactionTable({
@@ -47,6 +62,7 @@ export function TransactionTable({
   onDescribeRow,
   onInlineCategory,
   onToggleTransfer,
+  onOpenTransfer,
   onDelete,
   onApplySimilar,
   onDismissSimilar,
@@ -211,6 +227,25 @@ export function TransactionTable({
                           <ArrowLeftRight className="h-3 w-3" />
                           {tx.is_transfer ? 'Transfer' : 'No'}
                         </button>
+                        {tx.is_transfer && onOpenTransfer ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTransfer(tx)}
+                            title={transferTitle(tx)}
+                            className={`mt-1 flex max-w-[11rem] items-center gap-1 text-[11px] ${
+                              tx.transfer_id
+                                ? 'text-indigo-500 hover:underline dark:text-indigo-300'
+                                : 'text-amber-600 hover:underline dark:text-amber-400'
+                            }`}
+                          >
+                            <Link2 className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {tx.transfer_id
+                                ? `${tx.amount_cents < 0 ? '→' : '←'} ${tx.transfer_counterparty_account_name}`
+                                : 'Link…'}
+                            </span>
+                          </button>
+                        ) : null}
                       </td>
                       <td
                         className={`px-4 py-2.5 align-top text-right font-mono-num font-semibold whitespace-nowrap ${
@@ -222,6 +257,18 @@ export function TransactionTable({
                         }`}
                       >
                         {formatMoney(tx.amount_cents, { showSign: true })}
+                        {tx.mortgage_principal_cents !== null && (
+                          <div
+                            className="mt-0.5 text-[10px] font-normal text-emerald-600 dark:text-emerald-400"
+                            title={`Matched to its mortgage statement. Principal ${formatMoney(
+                              tx.mortgage_principal_cents,
+                            )} counts as Saved & Invested; interest ${formatMoney(
+                              tx.mortgage_interest_cents ?? 0,
+                            )} and escrow ${formatMoney(tx.mortgage_escrow_cents ?? 0)} count as spending.`}
+                          >
+                            {formatMoney(tx.mortgage_principal_cents)} principal
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">

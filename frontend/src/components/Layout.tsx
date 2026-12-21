@@ -12,7 +12,7 @@ import {
   Moon,
   PieChart,
   Settings,
-  SlidersHorizontal,
+  Target,
   Sparkles,
   Sun,
   TrendingUp,
@@ -43,13 +43,13 @@ const navItems: { key: PageKey; label: string; icon: React.ComponentType<{ class
   { key: 'dashboard', label: 'Overview', icon: LayoutDashboard },
   { key: 'documents', label: 'Documents', icon: Inbox },
   { key: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { key: 'budgets', label: 'Budgets', icon: Target },
   { key: 'networth', label: 'Net Worth', icon: TrendingUp },
   { key: 'investments', label: 'Investments', icon: PieChart },
   { key: 'mortgage', label: 'Mortgage', icon: Home },
   { key: 'paystubs', label: 'Paystubs', icon: FileSpreadsheet },
   { key: 'taxes', label: 'Taxes', icon: Landmark },
   { key: 'bills', label: 'Recurring Bills', icon: CalendarClock },
-  { key: 'rules', label: 'Rules & Budgets', icon: SlidersHorizontal },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
 

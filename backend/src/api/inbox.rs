@@ -12,6 +12,7 @@ use crate::services::ingestion::{
     commit_document, ingest_file_bytes, reparse_all_staged, reparse_document, reparse_payload,
     write_reparsed_payload, CommitDocumentRequest, CommitResult, ReparseRequest,
 };
+use crate::services::statement_activity::{self, ActivityImportReport};
 use crate::watcher::scan_inbox_once;
 use crate::AppState;
 
@@ -22,6 +23,10 @@ pub fn router() -> Router<AppState> {
         .route("/upload", post(upload_documents))
         .route("/scan-folder", post(trigger_folder_scan))
         .route("/reparse-all", post(reparse_all_handler))
+        .route(
+            "/statement-activity",
+            get(preview_statement_activity).post(import_statement_activity),
+        )
         .route(
             "/{id}",
             get(get_document)
@@ -499,6 +504,26 @@ async fn reparse_all_handler(
 ) -> AppResult<Json<serde_json::Value>> {
     let reparsed = reparse_all_staged(&state.pool, &state.config).await?;
     Ok(Json(serde_json::json!({ "reparsed": reparsed })))
+}
+
+/// Activity the current parsers find in committed statements that have none yet.
+async fn preview_statement_activity(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+) -> AppResult<Json<ActivityImportReport>> {
+    Ok(Json(
+        statement_activity::import_statement_activity(&state.pool, &state.config, true).await?,
+    ))
+}
+
+/// Adds that activity to the ledger and links transfers.
+async fn import_statement_activity(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+) -> AppResult<Json<ActivityImportReport>> {
+    Ok(Json(
+        statement_activity::import_statement_activity(&state.pool, &state.config, false).await?,
+    ))
 }
 
 #[derive(Deserialize)]

@@ -900,3 +900,184 @@ fn test_generic_statement_rows_take_year_from_closing_date() {
     let dates: Vec<&str> = doc.transactions.iter().map(|t| t.tx_date.as_str()).collect();
     assert_eq!(dates, vec!["2026-10-29", "2026-10-27", "2026-11-16"]);
 }
+
+const ALLY_STATEMENT: &str = "\
+                       Ally Bank                                                    Statement Date
+                       P.O. Box 70377                                                    04/13/2026
+                  Account Name             Account Number          Beginning Balance              Ending Balance
+                  Savings Account            xxxxxx1234                 $5,000.00                    $3,512.50
+               Ally Bank Member FDIC                                                    STMTCMB100 05/2013
+\u{0c}
+                 Account Number: xxxxxx1234                    Open Date: 01/02/2020
+                 Product: Savings Account                      Account Ownership: Single
+                 Summary
+                 Beginning Balance, as of 03/14/2026   $5,000.00   Days In Statement Period         31
+                 Ending Balance, as of 04/13/2026      $3,512.50
+
+                 Activity
+                 Date           Description                         Credits              Debits                Balance
+                 03/14/2026     Beginning Balance                                                            $5,000.00
+                 03/20/2026     NOW Withdrawal                         $0.00          -$1,000.00             $4,000.00
+                                Requested transfer to Pat Example
+                                (FIRST TEST BANK Checking
+                                XXXXXX9999)
+                 03/25/2026     ACH Withdrawal                         $0.00            -$500.00             $3,500.00
+                                Brokerage Cash Deposit
+                                 Deposit
+                 04/13/2026     Interest Paid                         $12.50              -$0.00             $3,512.50
+                 04/13/2026     Ending Balance                                                               $3,512.50
+
+               Ally Bank Member FDIC                                                    STMTCMB100 05/2013
+";
+
+#[test]
+fn test_parse_ally_statement_activity_adds_up() {
+    let d = parse_pdf_text(ALLY_STATEMENT, "Ally Savings - 2026-04.pdf", &[], None);
+    assert_eq!(d.parser_used, "Ally Bank Statement Parser");
+    assert_eq!(d.document_kind, "statement");
+    assert_eq!(d.detected_institution.as_deref(), Some("Ally Bank"));
+    assert_eq!(d.detected_account_last_four.as_deref(), Some("1234"));
+    assert_eq!(d.suggested_account_type.as_deref(), Some("savings"));
+    assert_eq!(d.statement_date.as_deref(), Some("2026-04-13"));
+    assert_eq!(d.ending_balance_cents, Some(351_250));
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+
+    let t = &d.transactions;
+    assert_eq!(t.len(), 3);
+    assert_eq!((t[0].tx_date.as_str(), t[0].amount_cents), ("2026-03-20", -100_000));
+    assert!(t[0].is_transfer);
+    assert_eq!(
+        t[0].raw_description,
+        "NOW Withdrawal Requested transfer to Pat Example (FIRST TEST BANK Checking XXXXXX9999)"
+    );
+    assert_eq!(t[0].merchant, "Requested transfer to Pat Example");
+    assert_eq!(t[1].amount_cents, -50_000);
+    assert_eq!(t[1].merchant, "Brokerage Cash Deposit");
+    assert!(t[1].is_transfer);
+    assert_eq!(t[2].amount_cents, 1_250);
+    assert!(!t[2].is_transfer, "interest is income, not a transfer");
+
+    // An Ally statement is never mistaken for one that merely lists Ally transfers.
+    let other_bank = "Checking statement\nACH:ALLY BANK -P2P   100.00\n";
+    assert_ne!(
+        parse_pdf_text(other_bank, "x.pdf", &[], None).parser_used,
+        "Ally Bank Statement Parser"
+    );
+}
+
+#[test]
+fn test_parse_ally_statement_warns_when_rows_are_missing() {
+    // Drop the interest row: the running balance and the total no longer add up.
+    let text: String = ALLY_STATEMENT
+        .lines()
+        .filter(|l| !l.contains("Interest Paid"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let d = parse_pdf_text(&text, "Ally Savings - 2026-04.pdf", &[], None);
+    assert_eq!(d.transactions.len(), 2);
+    assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
+    let w = &d.warnings[0];
+    assert!(w.contains("does not add up"), "{w}");
+    assert!(w.contains("is $3,500.00") && w.contains("ends at $3,512.50"), "{w}");
+}
+
+const M1_BROKERAGE: &str = "\
+                                                                         Statement period: 11/01/2026 to 11/30/2026
+                                                                                  Account number: XXXX5555
+                                                                         Account: M1 Individual Brokerage Account
+                         Description                      Last period      Current period              Change
+                         Cash                                 $100.00           $(1,894.50)          $(1,994.50)
+                         Equities                           $9,900.00           $9,800.00              $(100.00)
+                         Total portfolio                   $10,000.00           $7,905.50           $(2,094.50)
+                         Activity summary
+                         Opening balance                                     $100.00
+                           Transfer out                                  $(2,000.00)          $(2,000.00)
+                         Closing balance                                 $(1,894.50)
+M1: The Finance Super App®
+\u{0c}
+ Activity
+ Record date        Activity date    Transaction       Description              Symbol Side   Quantity    Price      Comm    Fees           Net
+ 11/02/2026         11/02/2026       Cash movement     Internal cash transfer   --      --         --      --         --      --     $(2,000.00)
+ 11/04/2026         11/04/2026       Dividend          DIV:VTI(0.9000/sh):TAXCD:A VTI   --         --      --         --      --          $4.50
+ 11/05/2026         11/05/2026       Cash movement     ACH deposit              --      --         --      --         --      --        $250.00
+ 11/06/2026         11/06/2026       Trade             Buy VTI                  VTI     Buy     0.8       $300.00    $0.00   $0.00   $(249.00)
+";
+
+#[test]
+fn test_parse_m1_brokerage_cash_movements_and_add_up_check() {
+    let d = parse_pdf_text(M1_BROKERAGE, "M1 Brokerage.pdf", &[], None);
+    assert_eq!(d.parser_used, "M1 Finance Brokerage Statement Parser");
+    assert_eq!(d.document_kind, "balance_statement");
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    // Only money entering or leaving the account; dividends and trades stay inside.
+    let t = &d.transactions;
+    assert_eq!(t.len(), 2);
+    assert_eq!((t[0].tx_date.as_str(), t[0].amount_cents), ("2026-11-02", -200_000));
+    assert_eq!(t[0].raw_description, "Cash movement: Internal cash transfer");
+    assert!(t[0].is_transfer);
+    assert_eq!(t[1].amount_cents, 25_000);
+    assert!(t[1].is_transfer);
+    assert_ne!(t[0].dedup_hash, t[1].dedup_hash);
+
+    let missing_row: String = M1_BROKERAGE
+        .lines()
+        .filter(|l| !l.contains("Buy VTI"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let d = parse_pdf_text(&missing_row, "M1 Brokerage.pdf", &[], None);
+    assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
+    assert!(d.warnings[0].contains("does not add up"), "{:?}", d.warnings);
+}
+
+const APEX_IRA: &str = "\
+APEX CLEARING CORPORATION
+April 1, 2026 - April 30, 2026
+ACCOUNT NUMBER                 9XX-11111-10 RR NMA
+APEX C/F ROTH IRA
+M1 FINANCE
+Total Equity Holdings                           $50,000.00                       $51,000.00
+     F U N DS P A I D A ND RE C EI V E D
+     CN6             04/02/26       C        CONTRIBUTION 2026                         100
+                                               SEN(20260402000001)
+     JOURNAL         04/06/26       O        XFER CASH FROM FFS                                          11.69
+     DIVIDEND        04/06/26       C        VANGUARD INDEX FUNDS                                                    0.40
+\u{0c}     April 1, 2026 - April 30, 2026
+T
+     ACCOUNT NUMBER         9XX-11111-10 RR NMA
+R    F U N DS P A I D A ND RE C EI V E D (continued)
+I    CN6             04/16/26       C        CONTRIBUTION 2026                            100
+                                               SEN(20260416000002)
+     JOURNAL         01/16/26       C        FAIR MARKET VALUE - 12/31/25            48,000.00
+     CN6             04/02/26       C        ACH DEPOSIT                                                             100.00
+                                               SEN(20260402000001)
+     JOURNAL         04/06/26       C        XFER FFS TO CASH                                                         11.69
+     CN6             04/16/26       C        ACH DEPOSIT                                                             100.00
+                                               SEN(20260416000002)
+     Total Funds Paid And Received                                                                        $11.69    $212.09
+
+     S EC U R I T I ES RE C EI V E D A N D D EL I V ER ED
+";
+
+#[test]
+fn test_parse_apex_ach_deposits_with_add_up_check() {
+    let d = parse_pdf_text(APEX_IRA, "M1 Roth.pdf", &[], None);
+    assert_eq!(d.parser_used, "Apex Clearing / M1 IRA Statement Parser");
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let t = &d.transactions;
+    assert_eq!(t.len(), 2);
+    assert_eq!((t[0].tx_date.as_str(), t[0].amount_cents), ("2026-04-02", 10_000));
+    assert_eq!(t[0].external_tx_id.as_deref(), Some("apex-sen:20260402000001"));
+    assert_eq!(t[1].external_tx_id.as_deref(), Some("apex-sen:20260416000002"));
+    assert!(t.iter().all(|t| t.is_transfer));
+
+    // A deposit missing from the section breaks both checks.
+    let missing: String = APEX_IRA
+        .lines()
+        .filter(|l| !l.contains("04/16/26       C        ACH DEPOSIT"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let d = parse_pdf_text(&missing, "M1 Roth.pdf", &[], None);
+    assert_eq!(d.transactions.len(), 1);
+    assert!(d.warnings.iter().any(|w| w.contains("2 contribution memo line(s) but 1 deposit(s)")), "{:?}", d.warnings);
+    assert!(d.warnings.iter().any(|w| w.contains("does not add up")), "{:?}", d.warnings);
+}

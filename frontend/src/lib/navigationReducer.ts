@@ -1,6 +1,7 @@
 import { currentMonthKey, monthEndDate, monthStartDate, shiftMonthKey } from './format';
 import type {
   BillsViewIntent,
+  BudgetsViewIntent,
   DocumentsViewIntent,
   InvestmentsViewIntent,
   MortgageViewIntent,
@@ -8,7 +9,7 @@ import type {
   OverviewViewState,
   PageKey,
   PaystubsViewIntent,
-  RulesTabKey,
+  SettingsTabKey,
   TransactionsFilterIntent,
   UiNavigationAction,
 } from './types';
@@ -35,7 +36,8 @@ export interface NavSnapshot {
   mortgageIntent: MortgageViewIntent | null;
   billsIntent: BillsViewIntent | null;
   paystubsIntent: PaystubsViewIntent | null;
-  rulesTab: RulesTabKey;
+  settingsTab: SettingsTabKey;
+  budgetsIntent: BudgetsViewIntent | null;
   documentsIntent: DocumentsViewIntent | null;
 }
 
@@ -52,7 +54,8 @@ export type NavAction =
     }
   | { type: 'OPEN_TRANSACTIONS'; intent?: TransactionsFilterIntent }
   | { type: 'OPEN_BILLS'; month?: string }
-  | { type: 'OPEN_RULES'; tab?: RulesTabKey }
+  | { type: 'OPEN_SETTINGS'; tab?: SettingsTabKey }
+  | { type: 'OPEN_BUDGETS'; month?: string }
   | { type: 'OPEN_DOCUMENTS'; intent?: DocumentsViewIntent }
   | { type: 'EXECUTE_AI_ACTION'; action: UiNavigationAction; recordUndo: boolean }
   | { type: 'UNDO' }
@@ -68,7 +71,8 @@ export function createInitialNavState(): NavState {
     mortgageIntent: null,
     billsIntent: null,
     paystubsIntent: null,
-    rulesTab: 'rules',
+    settingsTab: 'general',
+    budgetsIntent: null,
     documentsIntent: null,
     intentVersion: 0,
     undoStack: [],
@@ -85,7 +89,8 @@ function takeSnapshot(state: NavState): NavSnapshot {
     mortgageIntent: state.mortgageIntent,
     billsIntent: state.billsIntent,
     paystubsIntent: state.paystubsIntent,
-    rulesTab: state.rulesTab,
+    settingsTab: state.settingsTab,
+    budgetsIntent: state.budgetsIntent,
     documentsIntent: state.documentsIntent,
   };
 }
@@ -123,6 +128,8 @@ export function spotlightTargetsForAction(action: UiNavigationAction): (string |
         action.highlight_bill_id ? `bill-${action.highlight_bill_id}` : undefined,
         action.show_chart ? 'bills-chart' : 'bills-list',
       ];
+    case 'budgets':
+      return ['budgets-summary'];
     case 'paystubs':
       return [
         action.highlight_paystub_id ? `paystub-${action.highlight_paystub_id}` : undefined,
@@ -160,8 +167,11 @@ export function navReducer(state: NavState, msg: NavAction): NavState {
       } else if (msg.page === 'bills') {
         next.billsIntent = null;
         next.intentVersion = state.intentVersion + 1;
-      } else if (msg.page === 'rules') {
-        next.rulesTab = 'rules';
+      } else if (msg.page === 'settings') {
+        next.settingsTab = 'general';
+        next.intentVersion = state.intentVersion + 1;
+      } else if (msg.page === 'budgets') {
+        next.budgetsIntent = null;
         next.intentVersion = state.intentVersion + 1;
       } else if (msg.page === 'documents') {
         next.documentsIntent = null;
@@ -192,11 +202,19 @@ export function navReducer(state: NavState, msg: NavAction): NavState {
         intentVersion: state.intentVersion + 1,
       };
 
-    case 'OPEN_RULES':
+    case 'OPEN_SETTINGS':
       return {
         ...state,
-        activePage: 'rules',
-        rulesTab: msg.tab ?? 'rules',
+        activePage: 'settings',
+        settingsTab: msg.tab ?? 'general',
+        intentVersion: state.intentVersion + 1,
+      };
+
+    case 'OPEN_BUDGETS':
+      return {
+        ...state,
+        activePage: 'budgets',
+        budgetsIntent: msg.month ? { month: msg.month } : null,
         intentVersion: state.intentVersion + 1,
       };
 
@@ -345,13 +363,21 @@ export function navReducer(state: NavState, msg: NavAction): NavState {
             undoStack,
             activePage: 'taxes',
           };
+        case 'budgets':
+          return {
+            ...state,
+            undoStack,
+            activePage: 'budgets',
+            intentVersion: nextVersion,
+            budgetsIntent: { month: action.month },
+          };
         case 'rules':
           return {
             ...state,
             undoStack,
-            activePage: 'rules',
+            activePage: 'settings',
             intentVersion: nextVersion,
-            rulesTab: action.tab ?? 'rules',
+            settingsTab: action.tab ?? 'rules',
           };
         case 'inbox':
           // The review queue lives on the Documents page.

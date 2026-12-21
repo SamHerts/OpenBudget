@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod ai;
 pub mod auth;
 pub mod bills;
+pub mod budgets;
 pub mod categories;
 pub mod dashboard;
 pub mod inbox;
@@ -13,6 +14,7 @@ pub mod paystubs;
 pub mod rules;
 pub mod taxes;
 pub mod transactions;
+pub mod transfers;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::get;
@@ -90,8 +92,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health_check))
         .nest("/auth", auth::router())
         .nest("/accounts", accounts::router())
+        .nest("/budgets", budgets::router())
         .nest("/categories", categories::router())
         .nest("/transactions", transactions::router())
+        .nest("/transfers", transfers::router())
         .nest("/inbox", inbox::router())
         .nest("/parsers", parsers::router())
         .nest("/paystubs", paystubs::router())

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { ArrowLeft, BarChart3, FileX2, Plus, RotateCcw, X } from 'lucide-react';
+import { ArrowLeft, BarChart3, FileX2, Link2, Plus, RotateCcw, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatMoney } from '../lib/format';
 import type {
@@ -7,6 +7,7 @@ import type {
   Category,
   PageKey,
   TransactionChartMode,
+  TransactionExpanded,
   TransactionsFilterIntent,
   TransactionsPage as TxPage,
   TransactionsSummaryResponse,
@@ -25,6 +26,7 @@ import {
 import { TransactionFilterBar } from '../components/transactions/TransactionFilterBar';
 import { TransactionTable } from '../components/transactions/TransactionTable';
 import { AddTransactionModal } from '../components/transactions/AddTransactionModal';
+import { TransferLinkModal } from '../components/transactions/TransferLinkModal';
 
 interface TransactionsPageProps {
   filterIntent?: TransactionsFilterIntent | null;
@@ -53,6 +55,9 @@ export function TransactionsPage({
   const [page, setPage] = useState<TxPage | null>(null);
   const [summary, setSummary] = useState<TransactionsSummaryResponse | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [transferTx, setTransferTx] = useState<TransactionExpanded | null>(null);
+  const [matching, setMatching] = useState(false);
+  const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
 
   const [filters, dispatchFilters] = useReducer(
@@ -283,6 +288,31 @@ export function TransactionsPage({
     }
   };
 
+  const handleAutoMatch = async () => {
+    setMatching(true);
+    setError(null);
+    setMatchNotice(null);
+    try {
+      const res = await api.autoMatchTransfers();
+      const parts = [
+        res.linked === 0
+          ? 'No new transfer pairs found.'
+          : `Linked ${res.linked} transfer pair${res.linked === 1 ? '' : 's'}.`,
+      ];
+      if (res.ambiguous > 0) {
+        parts.push(
+          `${res.ambiguous} transfer${res.ambiguous === 1 ? ' has' : 's have'} more than one possible match; use Link… on the row to choose.`,
+        );
+      }
+      setMatchNotice(parts.join(' '));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed matching transfers');
+    } finally {
+      setMatching(false);
+    }
+  };
+
   const handleDelete = async (txId: string) => {
     try {
       await api.deleteTransaction(txId);
@@ -375,14 +405,39 @@ export function TransactionsPage({
             future statements
           </p>
         </div>
-        <button
-          onClick={() => setAddOpen(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
-        >
-          <Plus className="h-4 w-4" />
-          Add Transaction
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleAutoMatch()}
+            disabled={matching}
+            title="Pair transfer withdrawals and deposits of the same amount across your accounts"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Link2 className="h-4 w-4" />
+            {matching ? 'Matching…' : 'Match Transfers'}
+          </button>
+          <button
+            onClick={() => setAddOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+          >
+            <Plus className="h-4 w-4" />
+            Add Transaction
+          </button>
+        </div>
       </div>
+
+      {matchNotice && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-xs text-indigo-600 dark:text-indigo-300">
+          <span>{matchNotice}</span>
+          <button
+            type="button"
+            onClick={() => setMatchNotice(null)}
+            className="rounded p-0.5 hover:bg-indigo-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
@@ -632,6 +687,7 @@ export function TransactionsPage({
         onDescribeRow={handleDescribeRow}
         onInlineCategory={handleInlineCategory}
         onToggleTransfer={handleToggleTransfer}
+        onOpenTransfer={setTransferTx}
         onDelete={handleDelete}
         onApplySimilar={(mode) => void handleApplySimilar(mode)}
         onDismissSimilar={() => setSimilarPrompt(null)}
@@ -642,6 +698,13 @@ export function TransactionsPage({
             patch: { hasDocument: filters.hasDocument === 'no' ? 'all' : 'no' },
           })
         }
+      />
+
+      <TransferLinkModal
+        tx={transferTx}
+        accounts={accounts}
+        onClose={() => setTransferTx(null)}
+        onChanged={load}
       />
 
       <AddTransactionModal

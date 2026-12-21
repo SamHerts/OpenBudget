@@ -42,6 +42,8 @@ pub struct Account {
     pub external_account_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Whether this account's own income and spending count toward household cash flow.
+    pub include_in_cash_flow: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -132,7 +134,19 @@ pub struct TransactionExpanded {
     pub category_name: Option<String>,
     pub category_color: Option<String>,
     pub is_transfer: i64,
-    pub transfer_pair_id: Option<String>,
+    /// Set when this row is a leg of a linked transfer.
+    pub transfer_id: Option<String>,
+    pub transfer_kind: Option<String>,
+    /// The account on the other side of the transfer.
+    pub transfer_counterparty_account_id: Option<String>,
+    pub transfer_counterparty_account_name: Option<String>,
+    /// The other leg's transaction, when that account has one.
+    pub transfer_counterpart_tx_id: Option<String>,
+    /// Set when this row is a mortgage payment matched to its statement: the principal
+    /// part counts as Saved/Invested, interest and escrow as spending.
+    pub mortgage_principal_cents: Option<i64>,
+    pub mortgage_interest_cents: Option<i64>,
+    pub mortgage_escrow_cents: Option<i64>,
     pub is_pending: i64,
     pub is_excluded: i64,
     pub notes: String,
@@ -371,6 +385,11 @@ pub struct InvestmentProjectionSettings {
     pub enforce_irs_401k_cap: i64,
     pub included_account_ids_json: String,
     pub updated_at: String,
+}
+
+/// Investment, retirement and HSA accounts stay out of household cash flow by default.
+pub fn default_include_in_cash_flow(account_type: &str) -> bool {
+    !matches!(account_type, "investment" | "retirement" | "hsa")
 }
 
 pub fn default_account_class(account_type: &str) -> &'static str {

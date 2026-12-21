@@ -24,6 +24,7 @@ import type {
   InvestmentsOverviewResponse,
   InvestmentsViewIntent,
   PageKey,
+  AccountReturn,
   ProjectionSettingsPayload,
 } from '../lib/types';
 import { KpiCard } from '../components/KpiCard';
@@ -34,6 +35,7 @@ import {
   type PortfolioHistoryMode,
 } from '../components/charts/InvestmentCharts';
 import { HoldingsBreakdownCard } from '../components/investments/HoldingsBreakdownCard';
+import { ReturnsCard } from '../components/investments/ReturnsCard';
 import { RetirementProjectionSection } from '../components/investments/RetirementProjectionSection';
 import {
   HoldingModal,
@@ -143,10 +145,18 @@ export function InvestmentsPage({
     }
   }, [intentVersion, viewIntent]);
 
+  // Year-to-date growth net of deposits and withdrawals, per account (replaces the
+  // statement-reported figure, which counts deposits a statement doesn't list as gains).
+  const [ytdReturns, setYtdReturns] = useState<Record<string, AccountReturn>>({});
+
   const load = useCallback(async () => {
     try {
-      const data = await api.investmentsOverview();
+      const [data, ytd] = await Promise.all([
+        api.investmentsOverview(),
+        api.investmentReturns('ytd').catch(() => null),
+      ]);
       setOverview(data);
+      setYtdReturns(Object.fromEntries((ytd?.accounts ?? []).map((r) => [r.account_id, r])));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed loading investments data');
@@ -976,19 +986,32 @@ export function InvestmentsPage({
                   </div>
 
                   <div className="mt-3 space-y-1 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-slate-800/70">
-                    {acc.ytd_return_pct !== null && (
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">YTD Return</span>
-                        <span
-                          className={`font-mono-num font-semibold ${
-                            acc.ytd_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
+                    {(() => {
+                      const real = ytdReturns[acc.account.id];
+                      const pct = real ? real.return_pct : acc.ytd_return_pct;
+                      const gain = real ? real.growth_cents : acc.ytd_gain_loss_cents;
+                      if (pct === null) return null;
+                      return (
+                        <div
+                          className="flex justify-between"
+                          title={
+                            real
+                              ? 'Growth net of deposits and withdrawals since the start of the year'
+                              : 'As reported on statements'
+                          }
                         >
-                          {formatPct(acc.ytd_return_pct, true)} (
-                          {formatMoney(acc.ytd_gain_loss_cents, { showSign: true, compact: true })})
-                        </span>
-                      </div>
-                    )}
+                          <span className="text-slate-500">YTD Return</span>
+                          <span
+                            className={`font-mono-num font-semibold ${
+                              pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {formatPct(pct, true)} (
+                            {formatMoney(gain, { showSign: true, compact: true })})
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {acc.unrealized_gain_cents !== null && (
                       <div className="flex justify-between">
                         <span className="text-slate-500">Unrealized P/L</span>
@@ -1068,6 +1091,8 @@ export function InvestmentsPage({
               );
             })}
           </div>
+
+          <ReturnsCard />
 
           {/* Past Performance Charts Row */}
           <div

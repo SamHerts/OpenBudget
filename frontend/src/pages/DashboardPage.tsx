@@ -31,7 +31,6 @@ import type {
   OverviewTimeframe,
   OverviewViewState,
   PageKey,
-  RulesTabKey,
   TimeframeSummaryItem,
   TransactionsFilterIntent,
 } from '../lib/types';
@@ -42,6 +41,7 @@ import { TimeframeToolbar } from '../components/dashboard/TimeframeToolbar';
 import { TimeframeBreakdownTable } from '../components/dashboard/TimeframeBreakdownTable';
 import { CategoryBudgetsCard } from '../components/dashboard/CategoryBudgetsCard';
 import { AiInsightsCard } from '../components/dashboard/AiInsightsCard';
+import { SavedInvestedCard } from '../components/dashboard/SavedInvestedCard';
 
 interface DashboardPageProps {
   viewState: OverviewViewState;
@@ -49,7 +49,7 @@ interface DashboardPageProps {
   onNavigate: (page: PageKey) => void;
   onOpenTransactions: (intent: TransactionsFilterIntent) => void;
   onOpenBills: (month?: string) => void;
-  onOpenRules: (tab?: RulesTabKey) => void;
+  onOpenBudgets: (month?: string) => void;
   onDataChanged: () => void;
 }
 
@@ -59,7 +59,7 @@ export function DashboardPage({
   onNavigate,
   onOpenTransactions,
   onOpenBills,
-  onOpenRules,
+  onOpenBudgets,
   onDataChanged,
 }: DashboardPageProps) {
   const { aiStatus } = useAiStatus();
@@ -567,6 +567,13 @@ export function DashboardPage({
             />
           </div>
 
+          <SavedInvestedCard
+            overview={overview}
+            isSingleMonth={isSingleMonth}
+            onTargetChanged={() => void load()}
+            onOpenTaxes={() => onNavigate('taxes')}
+          />
+
           {/* Charts Row */}
           <div className="grid gap-6 lg:grid-cols-3">
             <div
@@ -700,7 +707,7 @@ export function DashboardPage({
               isShortCustom={isShortCustom}
               isMultiMonth={isMultiMonth}
               onSelectCategory={openCategoryTransactions}
-              onEditBudgets={() => onOpenRules('budgets')}
+              onEditBudgets={() => onOpenBudgets(isSingleMonth ? viewState.month : undefined)}
             />
 
             {/* Right column: Top Merchants + Bills Watch */}

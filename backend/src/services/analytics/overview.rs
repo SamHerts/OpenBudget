@@ -5,9 +5,12 @@ use sqlx::SqlitePool;
 use crate::error::AppResult;
 use crate::services::analytics::bills::compute_bills_for_month;
 use crate::services::analytics::cashflow::{
-    CATEGORY_JOIN, INCOME_CENTS, IS_SPENDING, SPENDING_CENTS,
+    CASHFLOW_JOIN, INCOME_CENTS, IN_CASH_FLOW_ACCOUNT, IS_SPENDING, SPENDING_CENTS,
 };
 use crate::services::analytics::net_worth::NetWorthContext;
+use crate::services::analytics::saved::{
+    monthly_target, retirement_withdrawals, saved_by_month, sum_parts, SavedInvestedSummary,
+};
 use crate::services::analytics::timeframes::{
     build_timeframe_summaries, enumerate_months, month_span_inclusive, parse_ym, resolve_range,
     ym_string,
@@ -39,9 +42,10 @@ pub async fn compute_dashboard_overview(
             COALESCE(SUM({SPENDING_CENTS}), 0),
             COUNT(*)
         FROM transactions t
-        {CATEGORY_JOIN}
+        {CASHFLOW_JOIN}
         WHERE t.is_transfer = 0
           AND t.is_excluded = 0
+          AND {IN_CASH_FLOW_ACCOUNT}
         GROUP BY ym
         ORDER BY ym ASC
         "#
@@ -55,14 +59,15 @@ pub async fn compute_dashboard_overview(
         monthly_aggs.insert(ym.clone(), (*inc, *spd, *cnt));
     }
 
-    let all_tx_bounds: Option<(String, String)> = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+    let all_tx_bounds: Option<(String, String)> = sqlx::query_as::<_, (Option<String>, Option<String>)>(&format!(
         r#"
-        SELECT MIN(tx_date), MAX(tx_date)
-        FROM transactions
-        WHERE is_transfer = 0
-          AND is_excluded = 0
-        "#,
-    )
+        SELECT MIN(t.tx_date), MAX(t.tx_date)
+        FROM transactions t
+        WHERE t.is_transfer = 0
+          AND t.is_excluded = 0
+          AND {IN_CASH_FLOW_ACCOUNT}
+        "#
+    ))
     .fetch_one(pool)
     .await
     .map(|(min_d, max_d)| min_d.zip(max_d))?;
@@ -88,11 +93,12 @@ pub async fn compute_dashboard_overview(
                 COUNT(*),
                 COUNT(DISTINCT substr(t.tx_date, 1, 7))
             FROM transactions t
-            {CATEGORY_JOIN}
+            {CASHFLOW_JOIN}
             WHERE t.tx_date >= ?1
               AND t.tx_date <= ?2
               AND t.is_transfer = 0
               AND t.is_excluded = 0
+              AND {IN_CASH_FLOW_ACCOUNT}
             "#
         ))
         .bind(&start_str)
@@ -112,11 +118,12 @@ pub async fn compute_dashboard_overview(
                     COALESCE(SUM({INCOME_CENTS}), 0),
                     COALESCE(SUM({SPENDING_CENTS}), 0)
                 FROM transactions t
-                {CATEGORY_JOIN}
+                {CASHFLOW_JOIN}
                 WHERE t.tx_date >= ?1
                   AND t.tx_date <= ?2
                   AND t.is_transfer = 0
                   AND t.is_excluded = 0
+                  AND {IN_CASH_FLOW_ACCOUNT}
                 "#
             ))
             .bind(&ps)
@@ -164,6 +171,28 @@ pub async fn compute_dashboard_overview(
         _ => avg_month_denom as f64,
     };
 
+    // 3b. Saved/Invested over the selected range
+    let saved_in_range = saved_by_month(pool, Some(&start_str), Some(&end_str)).await?;
+    let saved_parts = sum_parts(saved_in_range.values());
+    let saved_total = saved_parts.total();
+    let saved_target_monthly = monthly_target(pool).await?;
+    let rate_base_cents = income_cents + saved_parts.payroll_cents();
+    let saved_invested = SavedInvestedSummary {
+        total_cents: saved_total,
+        parts: saved_parts,
+        rate_pct: if rate_base_cents > 0 {
+            (saved_total as f64 / rate_base_cents as f64) * 100.0
+        } else {
+            0.0
+        },
+        rate_base_cents,
+        avg_monthly_cents: saved_total / avg_month_denom,
+        monthly_target_cents: saved_target_monthly,
+        target_cents: saved_target_monthly.map(|t| (t as f64 * budget_multiplier).round() as i64),
+        retirement_withdrawals: retirement_withdrawals(pool, Some(&start_str), Some(&end_str))
+            .await?,
+    };
+
     // 4. Spending by category over selected range
     type CatSpendRow = (Option<String>, String, String, Option<i64>, i64, i64);
     // Refunds net against their category; a category whose refunds exceed its charges
@@ -178,12 +207,13 @@ pub async fn compute_dashboard_overview(
             COALESCE(SUM({SPENDING_CENTS}), 0) AS spent,
             COUNT(*) AS cnt
         FROM transactions t
-        {CATEGORY_JOIN}
+        {CASHFLOW_JOIN}
         WHERE t.tx_date >= ?1
           AND t.tx_date <= ?2
           AND {IS_SPENDING}
           AND t.is_transfer = 0
           AND t.is_excluded = 0
+          AND {IN_CASH_FLOW_ACCOUNT}
         GROUP BY c.id, cname, ccolor, c.monthly_budget_cents
         HAVING spent > 0
         ORDER BY spent DESC
@@ -194,6 +224,13 @@ pub async fn compute_dashboard_overview(
     .fetch_all(pool)
     .await?;
 
+    // A single-month view adds any rollover carried into that month to the budget.
+    let rollover_in = if resolved.timeframe == OverviewTimeframe::Month {
+        crate::services::budgets::rollover_in_by_category(pool, &start_str[..7]).await?
+    } else {
+        Default::default()
+    };
+
     let spending_by_category = cat_rows
         .into_iter()
         .map(
@@ -203,8 +240,13 @@ pub async fn compute_dashboard_overview(
                 } else {
                     0.0
                 };
-                let scaled_budget = monthly_budget_cents
-                    .map(|b| (b as f64 * budget_multiplier).round() as i64);
+                let rollover_cents = category_id
+                    .as_ref()
+                    .and_then(|id| rollover_in.get(id).copied())
+                    .filter(|_| monthly_budget_cents.is_some());
+                let scaled_budget = monthly_budget_cents.map(|b| {
+                    (b as f64 * budget_multiplier).round() as i64 + rollover_cents.unwrap_or(0)
+                });
                 CategorySpendItem {
                     category_id,
                     category_name,
@@ -212,6 +254,7 @@ pub async fn compute_dashboard_overview(
                     spent_cents,
                     budget_cents: scaled_budget,
                     monthly_budget_cents,
+                    rollover_cents,
                     avg_monthly_spent_cents: spent_cents / avg_month_denom,
                     percent_of_spending: pct,
                     transaction_count: tx_cnt,
@@ -225,12 +268,13 @@ pub async fn compute_dashboard_overview(
         r#"
         SELECT t.merchant, COALESCE(SUM({SPENDING_CENTS}), 0) AS spent, COUNT(*) AS cnt
         FROM transactions t
-        {CATEGORY_JOIN}
+        {CASHFLOW_JOIN}
         WHERE t.tx_date >= ?1
           AND t.tx_date <= ?2
           AND {IS_SPENDING}
           AND t.is_transfer = 0
           AND t.is_excluded = 0
+          AND {IN_CASH_FLOW_ACCOUNT}
         GROUP BY t.merchant
         HAVING spent > 0
         ORDER BY spent DESC
@@ -275,11 +319,12 @@ pub async fn compute_dashboard_overview(
                     COALESCE(SUM({INCOME_CENTS}), 0),
                     COALESCE(SUM({SPENDING_CENTS}), 0)
                 FROM transactions t
-                {CATEGORY_JOIN}
+                {CASHFLOW_JOIN}
                 WHERE t.tx_date >= ?1
                   AND t.tx_date <= ?2
                   AND t.is_transfer = 0
                   AND t.is_excluded = 0
+                  AND {IN_CASH_FLOW_ACCOUNT}
                 GROUP BY ym
                 ORDER BY ym ASC
                 "#
@@ -292,6 +337,13 @@ pub async fn compute_dashboard_overview(
         } else {
             None
         };
+
+    // Partial-month custom ranges count only the selected days, like income and spending.
+    let saved_months = if custom_month_map.is_some() {
+        saved_in_range
+    } else {
+        saved_by_month(pool, None, None).await?
+    };
 
     let mut monthly_trends = Vec::with_capacity(trend_months.len());
     let mut net_worth_trend = Vec::with_capacity(trend_months.len());
@@ -317,6 +369,7 @@ pub async fn compute_dashboard_overview(
             spending_cents: spd,
             net_cents: net,
             savings_rate_pct: rate,
+            saved_invested_cents: saved_months.get(m).map(|p| p.total()).unwrap_or(0),
         });
 
         let (nw_pt, _) = nw_ctx.point_at_month(m, m.as_str() >= nw_ctx.today_month.as_str());
@@ -376,6 +429,7 @@ pub async fn compute_dashboard_overview(
         net_worth_trend,
         timeframe_summaries,
         bills,
+        saved_invested,
     })
 }
 

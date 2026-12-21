@@ -8,6 +8,8 @@ use crate::date_util::shift_ym;
 use crate::error::AppResult;
 
 const FINANCIAL_TABLES: &[&str] = &[
+    "transfer_dismissals",
+    "transfers",
     "bill_payments",
     "budget_overrides",
     "investment_holdings",
@@ -65,8 +67,8 @@ pub async fn load_demo_data(pool: &SqlitePool) -> AppResult<()> {
         let id = Uuid::new_v4().to_string();
         sqlx::query(
             r#"
-            INSERT INTO accounts (id, name, institution, account_type, account_class, last_four, current_balance_cents, balance_updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            INSERT INTO accounts (id, name, institution, account_type, account_class, last_four, current_balance_cents, balance_updated_at, include_in_cash_flow)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             "#,
         )
         .bind(&id)
@@ -77,6 +79,7 @@ pub async fn load_demo_data(pool: &SqlitePool) -> AppResult<()> {
         .bind(last4)
         .bind(bal)
         .bind(&today_str)
+        .bind(crate::db::models::default_include_in_cash_flow(atype))
         .execute(&mut *tx)
         .await?;
         acct_ids.insert(*name, id);
@@ -445,6 +448,9 @@ pub async fn load_demo_data(pool: &SqlitePool) -> AppResult<()> {
             .await?;
         }
     }
+
+    crate::services::transfers::auto_match_in(&mut tx).await?;
+    crate::services::mortgage_splits::rebuild_in(&mut tx).await?;
 
     tx.commit().await?;
     Ok(())

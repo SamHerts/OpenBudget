@@ -11,7 +11,9 @@ use crate::api::delete_row_or_not_found;
 use crate::auth::AuthUser;
 use crate::db::models::Category;
 use crate::error::{AppError, AppResult};
-use crate::services::analytics::cashflow::{CATEGORY_JOIN, IS_SPENDING, SPENDING_CENTS};
+use crate::services::analytics::cashflow::{
+    CASHFLOW_JOIN, IN_CASH_FLOW_ACCOUNT, IS_SPENDING, SPENDING_CENTS,
+};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -202,6 +204,13 @@ async fn update_category(
     let rollover_start_month = match req.rollover_start_month {
         Some(opt) => normalize_opt_month(opt)?,
         None => existing.rollover_start_month,
+    };
+    // Budgets are not versioned, so a carry with no start month would have nowhere
+    // sensible to begin: turning rollover on without one starts it this month.
+    let rollover_start_month = if rollover_enabled == 1 && rollover_start_month.is_none() {
+        Some(crate::date_util::current_ym())
+    } else {
+        rollover_start_month
     };
 
     let rollover_carry_negative = match req.rollover_carry_negative {
@@ -408,16 +417,17 @@ pub async fn compute_budget_suggestions_as_of(
     // 1. Find completed previous months that have real non-transfer ledger activity.
     //    Exclude the incomplete current month (and any future-dated anomalies).
     //    Fall back to including current_month only if the ledger has 0 prior completed months.
-    let mut active_months: Vec<String> = sqlx::query_as::<_, (String,)>(
+    let mut active_months: Vec<String> = sqlx::query_as::<_, (String,)>(&format!(
         r#"
-        SELECT DISTINCT substr(tx_date, 1, 7) AS ym
-        FROM transactions
-        WHERE is_transfer = 0
-          AND is_excluded = 0
-          AND substr(tx_date, 1, 7) < ?1
+        SELECT DISTINCT substr(t.tx_date, 1, 7) AS ym
+        FROM transactions t
+        WHERE t.is_transfer = 0
+          AND t.is_excluded = 0
+          AND {IN_CASH_FLOW_ACCOUNT}
+          AND substr(t.tx_date, 1, 7) < ?1
         ORDER BY ym ASC
-        "#,
-    )
+        "#
+    ))
     .bind(current_month)
     .fetch_all(pool)
     .await?
@@ -426,16 +436,17 @@ pub async fn compute_budget_suggestions_as_of(
     .collect();
 
     if active_months.is_empty() {
-        active_months = sqlx::query_as::<_, (String,)>(
+        active_months = sqlx::query_as::<_, (String,)>(&format!(
             r#"
-            SELECT DISTINCT substr(tx_date, 1, 7) AS ym
-            FROM transactions
-            WHERE is_transfer = 0
-              AND is_excluded = 0
-              AND substr(tx_date, 1, 7) <= ?1
+            SELECT DISTINCT substr(t.tx_date, 1, 7) AS ym
+            FROM transactions t
+            WHERE t.is_transfer = 0
+              AND t.is_excluded = 0
+              AND {IN_CASH_FLOW_ACCOUNT}
+              AND substr(t.tx_date, 1, 7) <= ?1
             ORDER BY ym ASC
-            "#,
-        )
+            "#
+        ))
         .bind(current_month)
         .fetch_all(pool)
         .await?
@@ -468,11 +479,12 @@ pub async fn compute_budget_suggestions_as_of(
             r#"
             SELECT t.category_id, substr(t.tx_date, 1, 7) AS ym, COALESCE(SUM({SPENDING_CENTS}), 0)
             FROM transactions t
-            {CATEGORY_JOIN}
+            {CASHFLOW_JOIN}
             WHERE t.category_id IS NOT NULL
               AND {IS_SPENDING}
               AND t.is_transfer = 0
               AND t.is_excluded = 0
+              AND {IN_CASH_FLOW_ACCOUNT}
               AND substr(t.tx_date, 1, 7) >= ?1
               AND substr(t.tx_date, 1, 7) <= ?2
             GROUP BY t.category_id, ym

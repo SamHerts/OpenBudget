@@ -212,9 +212,18 @@ pub async fn build_validated_navigation(
                 section,
             }
         }
+        // Budgets used to be a tab of the Rules page; accept the old form.
+        "budgets" => UiNavigationAction::Budgets {
+            label,
+            month: str_opt("month").filter(|m| crate::date_util::parse_ym(m).is_some()),
+        },
+        "rules" if str_opt("tab").as_deref() == Some("budgets") => UiNavigationAction::Budgets {
+            label,
+            month: None,
+        },
         "rules" => {
-            let tab =
-                str_opt("tab").filter(|t| matches!(t.as_str(), "rules" | "budgets" | "parsers"));
+            let tab = str_opt("tab")
+                .filter(|t| matches!(t.as_str(), "rules" | "categories" | "parsers"));
             UiNavigationAction::Rules {
                 label,
                 tab,

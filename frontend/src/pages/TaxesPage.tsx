@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   FileText,
   Landmark,
@@ -281,6 +282,57 @@ export function TaxesPage() {
         >
           <h2 className="mb-3 text-base font-semibold">Year-over-Year AGI vs. Total Federal Tax</h2>
           <TaxYoyAgiChart data={chartData} />
+        </div>
+      )}
+
+      {/* Retirement / HSA withdrawals: each comes with a 1099-R or 1099-SA */}
+      {data && data.retirement_withdrawals.length > 0 && (
+        <div
+          data-ai-target="taxes-retirement-withdrawals"
+          className="rounded-2xl border border-amber-300/60 bg-amber-50/60 p-5 dark:border-amber-500/30 dark:bg-amber-500/5"
+        >
+          <h2 className="flex items-center gap-2 text-base font-semibold">
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+            Retirement &amp; HSA Withdrawals
+          </h2>
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+            Transfers out of retirement accounts and HSAs. Each should come with a tax form; check
+            whether it is taxable or penalized when you file.
+          </p>
+          <div className="mt-3 space-y-3">
+            {Array.from(
+              data.retirement_withdrawals.reduce((byYear, w) => {
+                const year = w.transfer_date.slice(0, 4);
+                byYear.set(year, [...(byYear.get(year) ?? []), w]);
+                return byYear;
+              }, new Map<string, TaxesOverviewResponse['retirement_withdrawals']>()),
+            ).map(([year, rows]) => (
+              <div key={year}>
+                <div className="flex items-baseline justify-between text-sm font-semibold">
+                  <span>{year}</span>
+                  <span className="font-mono-num">
+                    {formatMoney(rows.reduce((sum, w) => sum + w.amount_cents, 0))}
+                  </span>
+                </div>
+                <ul className="mt-1 space-y-1">
+                  {rows.map((w) => (
+                    <li key={w.transfer_id} className="text-xs" title={w.note}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="text-slate-700 dark:text-slate-300">
+                          {w.transfer_date} · {w.from_account_name} → {w.to_account_name}
+                          <span className="ml-2 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                            {w.tax_form}
+                          </span>
+                        </span>
+                        <span className="font-mono-num">{formatMoney(w.amount_cents)}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{w.note}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

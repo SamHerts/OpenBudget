@@ -65,6 +65,8 @@ export interface Account {
   current_balance_cents: number;
   balance_updated_at: string | null;
   include_in_net_worth: number;
+  /** Whether this account's own income and spending count toward cash flow. */
+  include_in_cash_flow: number;
   is_archived: number;
   notes: string;
   provider_type: string;
@@ -91,12 +93,56 @@ export interface Category {
   color: string;
   icon: string;
   monthly_budget_cents: number | null;
+  rollover_enabled: number;
+  rollover_start_month: string | null;
+  rollover_carry_negative: number;
+  rollover_cap_cents: number | null;
   sort_order: number;
   is_system: number;
   created_at: string;
 }
 
 export type BudgetNormalizeMethod = 'average' | 'median';
+
+export interface BudgetCategoryMonth {
+  category_id: string;
+  category_name: string;
+  color: string;
+  monthly_budget_cents: number | null;
+  rollover_in_cents: number;
+  available_cents: number | null;
+  spent_cents: number;
+  transaction_count: number;
+  remaining_cents: number | null;
+  avg_prior_cents: number;
+  /** Aligned with BudgetMonthResponse.history_months. */
+  history_cents: number[];
+  rollover_enabled: boolean;
+  rollover_start_month: string | null;
+  rollover_carry_negative: boolean;
+  rollover_cap_cents: number | null;
+  is_system: boolean;
+}
+
+export interface BudgetMonthResponse {
+  month: string;
+  is_current_month: boolean;
+  is_future_month: boolean;
+  days_in_month: number;
+  days_elapsed: number;
+  history_months: string[];
+  total_budget_cents: number;
+  total_available_cents: number;
+  total_rollover_cents: number;
+  budgeted_spent_cents: number;
+  unbudgeted_spent_cents: number;
+  uncategorized_spent_cents: number;
+  total_spent_cents: number;
+  income_cents: number;
+  avg_prior_income_cents: number;
+  avg_prior_spent_cents: number;
+  categories: BudgetCategoryMonth[];
+}
 
 export interface CategoryBudgetSuggestion {
   category_id: string;
@@ -140,6 +186,48 @@ export interface NormalizeBudgetsResponse {
   categories: Category[];
 }
 
+export type TransferKind =
+  | 'internal'
+  | 'card_payment'
+  | 'loan_payment'
+  | 'contribution'
+  | 'withdrawal'
+  /** Loan proceeds moved into an account, e.g. a margin loan drawn into cash. */
+  | 'borrowing';
+
+/** One movement of money between two accounts; either leg may lack a ledger row. */
+export interface Transfer {
+  id: string;
+  from_account_id: string;
+  from_account_name: string;
+  to_account_id: string;
+  to_account_name: string;
+  amount_cents: number;
+  transfer_date: string;
+  kind: TransferKind;
+  from_tx_id: string | null;
+  to_tx_id: string | null;
+  match_source: 'auto' | 'manual';
+  notes: string;
+  created_at: string;
+}
+
+export interface TransferCandidate {
+  id: string;
+  account_id: string;
+  account_name: string;
+  tx_date: string;
+  merchant: string;
+  amount_cents: number;
+  is_transfer: number;
+  day_distance: number;
+}
+
+export interface TransferMatchSummary {
+  linked: number;
+  ambiguous: number;
+}
+
 export interface TransactionExpanded {
   id: string;
   account_id: string;
@@ -154,7 +242,18 @@ export interface TransactionExpanded {
   category_name: string | null;
   category_color: string | null;
   is_transfer: number;
-  transfer_pair_id: string | null;
+  /** Set when this row is a leg of a linked transfer. */
+  transfer_id: string | null;
+  transfer_kind: TransferKind | null;
+  /** The account on the other side of the transfer. */
+  transfer_counterparty_account_id: string | null;
+  transfer_counterparty_account_name: string | null;
+  /** The other leg's transaction, when that account has one. */
+  transfer_counterpart_tx_id: string | null;
+  /** Set on a mortgage payment matched to its statement: principal counts as Saved/Invested. */
+  mortgage_principal_cents: number | null;
+  mortgage_interest_cents: number | null;
+  mortgage_escrow_cents: number | null;
   is_pending: number;
   is_excluded: number;
   notes: string;
@@ -321,6 +420,7 @@ export interface TaxesOverviewResponse {
   returns: TaxReturnView[];
   w2s: W2Form[];
   reconciliation: YearlyTaxReconciliation[];
+  retirement_withdrawals: RetirementWithdrawal[];
 }
 
 export interface CategorizationRule {
@@ -517,6 +617,8 @@ export interface CategorySpendItem {
   spent_cents: number;
   budget_cents: number | null;
   monthly_budget_cents: number | null;
+  /** Rollover carried into a single-month view (already included in budget_cents). */
+  rollover_cents?: number;
   avg_monthly_spent_cents: number;
   percent_of_spending: number;
   transaction_count: number;
@@ -534,6 +636,7 @@ export interface MonthlyTrendPoint {
   spending_cents: number;
   net_cents: number;
   savings_rate_pct: number;
+  saved_invested_cents: number;
 }
 
 export interface NetWorthPoint {
@@ -612,6 +715,45 @@ export interface MonthlyDashboardOverview {
   net_worth_trend: NetWorthPoint[];
   timeframe_summaries: TimeframeSummaryItem[];
   bills: BillStatusItem[];
+  saved_invested: SavedInvestedSummary;
+}
+
+/** A withdrawal out of a retirement account or HSA: may be taxable, comes with a tax form. */
+export interface RetirementWithdrawal {
+  transfer_id: string;
+  transfer_date: string;
+  from_account_id: string;
+  from_account_name: string;
+  from_account_type: string;
+  to_account_name: string;
+  amount_cents: number;
+  tax_form: '1099-R' | '1099-SA';
+  note: string;
+}
+
+/**
+ * Money set aside rather than spent: contributions to investment accounts, rows in a
+ * savings-kind category, and mortgage principal, less withdrawals back into cash.
+ */
+export interface SavedInvestedSummary {
+  total_cents: number;
+  contributions_cents: number;
+  savings_category_cents: number;
+  mortgage_principal_cents: number;
+  withdrawals_cents: number;
+  /** Employee 401(k) deductions from paystubs. */
+  payroll_retirement_cents: number;
+  /** Employer contributions from retirement statements, spread over each statement period. */
+  employer_match_cents: number;
+  /** Share of income plus payroll retirement money (see `rate_base_cents`). */
+  rate_pct: number;
+  /** Income + 401(k) deferrals + employer match. */
+  rate_base_cents: number;
+  avg_monthly_cents: number;
+  monthly_target_cents: number | null;
+  /** The monthly target scaled to the selected period. */
+  target_cents: number | null;
+  retirement_withdrawals: RetirementWithdrawal[];
 }
 
 // ── Strongly-typed API request payloads ──────────────────────────────────────
@@ -624,6 +766,7 @@ export interface CreateAccountPayload {
   last_four?: string;
   current_balance_cents: number;
   include_in_net_worth?: boolean;
+  include_in_cash_flow?: boolean;
   notes?: string;
 }
 
@@ -635,6 +778,7 @@ export interface UpdateAccountPayload {
   last_four?: string;
   current_balance_cents?: number;
   include_in_net_worth?: boolean;
+  include_in_cash_flow?: boolean;
   is_archived?: boolean;
   notes?: string;
 }
@@ -653,6 +797,10 @@ export interface UpdateCategoryPayload {
   color?: string;
   icon?: string;
   monthly_budget_cents?: number | null;
+  rollover_enabled?: boolean;
+  rollover_start_month?: string | null;
+  rollover_carry_negative?: boolean;
+  rollover_cap_cents?: number | null;
 }
 
 export interface TransactionsQueryParams {
@@ -1164,4 +1312,75 @@ export interface UpdateInvestmentHoldingPayload {
   cost_basis_cents?: number | null;
   est_annual_income_cents?: number | null;
   notes?: string;
+}
+
+export interface SnapshotPoint {
+  date: string;
+  balance_cents: number;
+  source: string;
+}
+
+/** One snapshot-to-snapshot period, in balance terms (a debt's balance is what is owed). */
+export interface ReconciledPeriod {
+  start_date: string;
+  end_date: string;
+  start_balance_cents: number;
+  end_balance_cents: number;
+  change_cents: number;
+  transfers_in_cents: number;
+  transfers_out_cents: number;
+  /** Non-transfer transactions: spending, income, interest. */
+  other_activity_cents: number;
+  /** Change not explained by transfers or activity; market growth for investments. */
+  unexplained_cents: number;
+  warning: string | null;
+}
+
+export interface BalanceWarning {
+  account_id: string;
+  account_name: string;
+  start_date: string;
+  end_date: string;
+  unexplained_cents: number;
+  message: string;
+}
+
+export interface AccountDetail {
+  account: Account;
+  is_investment: boolean;
+  transaction_count: number;
+  snapshots: SnapshotPoint[];
+  /** Newest first. */
+  periods: ReconciledPeriod[];
+  transfers: Transfer[];
+  total_transfers_in_cents: number;
+  total_transfers_out_cents: number;
+  total_other_activity_cents: number;
+  total_unexplained_cents: number;
+  warnings: BalanceWarning[];
+}
+
+export type ReturnsRange = 'ytd' | '12m' | 'all';
+
+export interface AccountReturn {
+  account_id: string;
+  account_name: string;
+  account_type: string;
+  /** ledger: transfers from the ledger; statements: contributions reported on statements; none: neither. */
+  flow_source: 'ledger' | 'statements' | 'none' | '';
+  start_date: string;
+  start_value_cents: number;
+  end_date: string;
+  end_value_cents: number;
+  contributions_cents: number;
+  withdrawals_cents: number;
+  growth_cents: number;
+  return_pct: number | null;
+}
+
+export interface ReturnsReport {
+  range: ReturnsRange;
+  from_date: string | null;
+  accounts: AccountReturn[];
+  total: AccountReturn | null;
 }

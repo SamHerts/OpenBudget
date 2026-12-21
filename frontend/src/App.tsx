@@ -14,7 +14,6 @@ import type {
   DocumentsViewIntent,
   OverviewViewState,
   PageKey,
-  RulesTabKey,
   TransactionsFilterIntent,
   UiContextSnapshot,
   UiNavigationAction,
@@ -49,7 +48,9 @@ const BillsPage = lazy(() => import('./pages/BillsPage').then((m) => ({ default:
 const DocumentsPage = lazy(() =>
   import('./pages/DocumentsPage').then((m) => ({ default: m.DocumentsPage }))
 );
-const RulesPage = lazy(() => import('./pages/RulesPage').then((m) => ({ default: m.RulesPage })));
+const BudgetsPage = lazy(() =>
+  import('./pages/BudgetsPage').then((m) => ({ default: m.BudgetsPage }))
+);
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
@@ -169,8 +170,8 @@ export function App() {
     dispatchNav({ type: 'OPEN_BILLS', month });
   }, []);
 
-  const openRules = useCallback((tab: RulesTabKey = 'rules') => {
-    dispatchNav({ type: 'OPEN_RULES', tab });
+  const openBudgets = useCallback((month?: string) => {
+    dispatchNav({ type: 'OPEN_BUDGETS', month });
   }, []);
 
   const openDocuments = useCallback((intent?: DocumentsViewIntent) => {
@@ -266,7 +267,7 @@ export function App() {
                 onUndoNavigation={handleUndoNavigation}
                 onExecuteNavigation={executeNavigationAction}
                 onOpenSettings={() => {
-                  dispatchNav({ type: 'NAVIGATE', page: 'settings' });
+                  dispatchNav({ type: 'OPEN_SETTINGS', tab: 'integrations' });
                   runSpotlight(['settings-ai']);
                 }}
               />
@@ -282,7 +283,7 @@ export function App() {
               onNavigate={handleNavigate}
               onOpenTransactions={openTransactions}
               onOpenBills={openBills}
-              onOpenRules={openRules}
+              onOpenBudgets={openBudgets}
               onDataChanged={refreshShellState}
             />
           )}
@@ -342,10 +343,21 @@ export function App() {
               onDataChanged={refreshShellState}
             />
           )}
-          {nav.activePage === 'rules' && (
-            <RulesPage initialTab={nav.rulesTab} intentVersion={nav.intentVersion} />
+          {nav.activePage === 'budgets' && (
+            <BudgetsPage
+              viewIntent={nav.budgetsIntent}
+              intentVersion={nav.intentVersion}
+              onOpenTransactions={openTransactions}
+              onOpenSettings={(tab) => dispatchNav({ type: 'OPEN_SETTINGS', tab })}
+            />
           )}
-          {nav.activePage === 'settings' && <SettingsPage onDataChanged={refreshShellState} />}
+          {nav.activePage === 'settings' && (
+            <SettingsPage
+              onDataChanged={refreshShellState}
+              initialTab={nav.settingsTab}
+              intentVersion={nav.intentVersion}
+            />
+          )}
         </Suspense>
       </Layout>
     </AiStatusContext.Provider>

@@ -121,6 +121,12 @@ pub enum UiNavigationAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         section: Option<String>,
     },
+    Budgets {
+        label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        month: Option<String>,
+    },
+    /// Settings tabs for categories, categorization rules and parser profiles.
     Rules {
         label: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -295,7 +301,7 @@ pub fn tool_definitions() -> Vec<LlmToolDefinition> {
                 "properties": {
                     "kind": {
                         "type": "string",
-                        "enum": ["dashboard", "transactions", "networth", "investments", "mortgage", "bills", "paystubs", "taxes", "documents", "rules", "inbox"],
+                        "enum": ["dashboard", "transactions", "networth", "investments", "mortgage", "bills", "paystubs", "taxes", "documents", "budgets", "rules", "inbox"],
                         "description": "Target app page."
                     },
                     "label": {
@@ -311,7 +317,7 @@ pub fn tool_definitions() -> Vec<LlmToolDefinition> {
                         "enum": ["month", "3m", "6m", "ytd", "12m", "all", "custom"],
                         "description": "For kind='dashboard'."
                     },
-                    "month": { "type": "string", "description": "YYYY-MM for dashboard, transactions, or bills." },
+                    "month": { "type": "string", "description": "YYYY-MM for dashboard, transactions, bills, or budgets." },
                     "ytd_year": { "type": "integer", "description": "For kind='dashboard' when timeframe='ytd'." },
                     "custom_start": { "type": "string", "description": "YYYY-MM-DD for dashboard custom range." },
                     "custom_end": { "type": "string", "description": "YYYY-MM-DD for dashboard custom range." },
@@ -344,7 +350,7 @@ pub fn tool_definitions() -> Vec<LlmToolDefinition> {
                     "show_chart": { "type": "boolean", "description": "For kind='bills': show native recurring bills breakdown chart." },
                     "bill_name": { "type": "string", "description": "Bill name to spotlight on kind='bills'." },
                     "year": { "type": "integer", "description": "Target year for kind='paystubs' or kind='taxes'." },
-                    "tab": { "type": "string", "enum": ["rules", "budgets", "parsers"], "description": "For kind='rules'." },
+                    "tab": { "type": "string", "enum": ["rules", "categories", "parsers"], "description": "For kind='rules' (Settings): categorization rules, categories, or parser profiles. Monthly budgets are kind='budgets'." },
                     "status": { "type": "string", "enum": ["staged", "committed", "error", "discarded"], "description": "For kind='inbox' or kind='documents'." },
                     "document_id": { "type": "string", "description": "Specific document ID to open in kind='documents' or kind='inbox'." }
                 },

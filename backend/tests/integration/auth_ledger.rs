@@ -172,3 +172,70 @@ async fn test_snapshot_dates_validated_and_malformed_rows_do_not_panic() {
     let (status, _) = app.get_json("/api/v1/investments/overview").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// Editing an account while echoing its stored balance back (as the Edit Account form does)
+/// must not record a "manual" snapshot dated today, or later-imported, older-dated statements
+/// (e.g. a statement showing the account was emptied) can never update the current balance.
+#[tokio::test]
+async fn test_account_edit_with_unchanged_balance_does_not_snapshot() {
+    let app = setup_authenticated_app().await;
+    let acct_id = app
+        .seed_account("Old HYSA", "Ally", "savings", 954_135)
+        .await;
+    // Leave the account as a statement import does: its only balance is the statement's.
+    sqlx::query("DELETE FROM balance_snapshots WHERE account_id = ?1")
+        .bind(&acct_id)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    let (status, _) = app
+        .post_json(
+            &format!("/api/v1/accounts/{acct_id}/snapshots"),
+            json!({ "snapshot_date": "2026-08-13", "balance_cents": 954_135 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Rename only, with the stored balance echoed back.
+    let (status, body) = app
+        .patch_json(
+            &format!("/api/v1/accounts/{acct_id}"),
+            json!({ "name": "Ally HYSA (closed)", "current_balance_cents": 954_135 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["balance_updated_at"], "2026-08-13");
+
+    let (_, snaps) = app
+        .get_json(&format!("/api/v1/accounts/{acct_id}/snapshots"))
+        .await;
+    assert_eq!(snaps.as_array().unwrap().len(), 1, "no manual snapshot added");
+
+    // A newer statement still moves the current balance.
+    let (status, _) = app
+        .post_json(
+            &format!("/api/v1/accounts/{acct_id}/snapshots"),
+            json!({ "snapshot_date": "2026-11-13", "balance_cents": 204 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, acct) = app.get_json(&format!("/api/v1/accounts/{acct_id}")).await;
+    assert_eq!(acct["current_balance_cents"], 204);
+
+    // A real balance change is still recorded as a manual snapshot.
+    let (status, body) = app
+        .patch_json(
+            &format!("/api/v1/accounts/{acct_id}"),
+            json!({ "current_balance_cents": 0 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["current_balance_cents"], 0);
+    let (_, snaps) = app
+        .get_json(&format!("/api/v1/accounts/{acct_id}/snapshots"))
+        .await;
+    let snaps = snaps.as_array().unwrap();
+    assert_eq!(snaps.len(), 3);
+    assert_eq!(snaps[0]["source"], "manual");
+    assert_eq!(snaps[0]["balance_cents"], 0);
+}

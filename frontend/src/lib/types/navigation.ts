@@ -10,10 +10,14 @@ export type PageKey =
   | 'taxes'
   | 'bills'
   | 'documents'
-  | 'rules'
+  | 'budgets'
   | 'settings';
 
-export type RulesTabKey = 'rules' | 'budgets' | 'parsers';
+export type SettingsTabKey = 'general' | 'categories' | 'rules' | 'parsers' | 'integrations';
+
+export interface BudgetsViewIntent {
+  month?: string;
+}
 
 export type OverviewTimeframe = 'month' | '3m' | '6m' | 'ytd' | '12m' | 'all' | 'custom';
 
@@ -205,9 +209,15 @@ export type UiNavigationAction =
       section?: 'kpis' | 'chart' | 'reconciliation' | 'returns' | 'w2s';
     }
   | {
+      kind: 'budgets';
+      label: string;
+      month?: string;
+    }
+  | {
+      /** Settings tabs for categorization rules, categories and parser profiles. */
       kind: 'rules';
       label: string;
-      tab?: RulesTabKey;
+      tab?: 'rules' | 'categories' | 'parsers';
       highlight_id?: string;
     }
   | {

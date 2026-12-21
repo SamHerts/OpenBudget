@@ -74,6 +74,8 @@ Items marked *(WIP)* are in uncommitted work as of the review.
     - Tests: `test_detect_year_is_deterministic_and_ignores_future_notices`, `test_resolve_statement_row_date_anchors_to_closing_date`, `test_generic_statement_rows_take_year_from_closing_date`.
   - [x] **Data fix still needed:** reimport `Chase-Statement-2026-11-28.pdf` (Documents → Reimport, then commit) so its 31 stored rows get 2026 dates.
 - [ ] **C10. Migration 0009 adds unused schema** *(WIP)*: `budget_overrides` and rollover columns are written but never read by any budget calculation (`overview.rs:165-197`). Turning rollover on does nothing. Finish the feature or hold the migration back. (0008/0009 are otherwise safe for existing data.)
+  - **Rollover done 2026-12-19:** `services/budgets.rs` computes the carry (`rollover_carry_in`, unit-tested) for the new Budgets page (`/api/v1/budgets/month`) and the single-month Overview budgets. Enabling rollover without a start month starts it in the current month. Test: `budgets::test_budget_month_with_rollover`.
+  - **Still open:** `budget_overrides` (per-month budget changes) is still unread; the overrides UI was deferred.
 
 ---
 

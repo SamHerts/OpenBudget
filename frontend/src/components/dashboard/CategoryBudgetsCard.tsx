@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, Sparkles } from 'lucide-react';
+import { ChevronRight, Repeat, Target } from 'lucide-react';
 import { formatMoney, formatPct } from '../../lib/format';
 import type { CategorySpendItem, MonthlyDashboardOverview } from '../../lib/types';
 
@@ -80,8 +80,8 @@ export function CategoryBudgetsCard({
             onClick={onEditBudgets}
             className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-indigo-500 hover:bg-indigo-500/10 hover:text-indigo-400"
           >
-            <Sparkles className="h-3 w-3" />
-            Edit &amp; Normalize
+            <Target className="h-3 w-3" />
+            Open Budgets
           </button>
         </div>
       </div>
@@ -143,6 +143,16 @@ export function CategoryBudgetsCard({
                         {cat.budget_cents ? ` / ${formatMoney(cat.budget_cents)}` : ''}
                       </span>
                     )}
+                    {isSingleMonth && cat.rollover_cents ? (
+                      <span
+                        title={`${formatMoney(cat.monthly_budget_cents ?? 0)} budget ${cat.rollover_cents > 0 ? '+' : '−'} ${formatMoney(Math.abs(cat.rollover_cents))} rolled over`}
+                        className="inline-flex items-center gap-0.5 font-mono-num text-[11px] font-normal text-indigo-500"
+                      >
+                        <Repeat className="h-3 w-3" />
+                        {cat.rollover_cents > 0 ? '+' : '−'}
+                        {formatMoney(Math.abs(cat.rollover_cents))}
+                      </span>
+                    ) : null}
                     {isShortCustom && cat.monthly_budget_cents && (
                       <span className="font-mono-num text-[11px] font-normal text-slate-500">
                         • {formatMoney(cat.monthly_budget_cents)}/mo budget

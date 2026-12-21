@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -15,11 +15,13 @@ use crate::services::investments::{
     upsert_investment_statement_tx, InvestmentsOverviewResponse, ProjectionSettingsPayload,
     SyncInvestmentDocsResult,
 };
+use crate::services::reconciliation::{self, ReturnsReport};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/overview", get(investments_overview))
+        .route("/returns", get(investment_returns))
         .route("/sync-documents", post(sync_documents_handler))
         .route("/statements", post(upsert_statement))
         .route("/statements/{id}", delete(delete_statement))
@@ -443,4 +445,19 @@ async fn update_projection_settings(
 ) -> AppResult<Json<ProjectionSettingsPayload>> {
     let saved = save_projection_settings(&state.pool, &req).await?;
     Ok(Json(saved))
+}
+
+#[derive(Deserialize)]
+struct ReturnsQuery {
+    range: Option<String>,
+}
+
+/// Growth and return per investment account over `range` (ytd, 12m, all), net of transfers.
+async fn investment_returns(
+    State(state): State<AppState>,
+    AuthUser(_): AuthUser,
+    Query(q): Query<ReturnsQuery>,
+) -> AppResult<Json<ReturnsReport>> {
+    let range = q.range.as_deref().unwrap_or("ytd");
+    Ok(Json(reconciliation::investment_returns(&state.pool, range).await?))
 }

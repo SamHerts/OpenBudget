@@ -287,6 +287,8 @@ export interface CommitResult {
   transactions_inserted: number;
   transactions_skipped: number;
   balance_snapshot_recorded: boolean;
+  /** Transfer pairs linked automatically by this commit. */
+  transfers_linked: number;
   paystub_id: string | null;
   bill_payment_id: string | null;
   mortgage_statement_id?: string | null;
@@ -294,6 +296,32 @@ export interface CommitResult {
   tax_return_id?: string | null;
   investment_statement_id?: string | null;
   holdings_inserted?: number;
+}
+
+/** A committed statement whose activity the current parsers can read but the ledger lacks. */
+export interface ActivityDocument {
+  document_id: string;
+  filename: string;
+  account_id: string;
+  account_name: string;
+  statement_date: string | null;
+  parser_used: string;
+  /** Activity rows the parser read. */
+  found: number;
+  /** Rows not already in the account (what an import adds). */
+  new: number;
+  new_amount_cents: number;
+  /** Add-up check and other parser warnings. */
+  warnings: string[];
+  error: string | null;
+}
+
+export interface ActivityImportReport {
+  dry_run: boolean;
+  documents_scanned: number;
+  documents: ActivityDocument[];
+  transactions_inserted: number;
+  transfers_linked: number;
 }
 
 export interface ParserProfile {
